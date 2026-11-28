@@ -319,10 +319,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Recover from the secondary copy if the primary is missing or damaged.
         let raw = primaryRaw;
         let saved: Partial<StoreData> | null = null;
-        try { if (raw) saved = JSON.parse(raw) as Partial<StoreData>; } catch { saved = null; }
+        const isValidStore = (candidate: unknown): candidate is Partial<StoreData> => {
+          if (!candidate || typeof candidate !== 'object') return false;
+          const obj = candidate as Record<string, unknown>;
+          return Array.isArray(obj.products) && Array.isArray(obj.employees) &&
+            Array.isArray(obj.sales) && Array.isArray(obj.purchases) &&
+            Array.isArray(obj.returns) && Array.isArray(obj.counts) &&
+            Array.isArray(obj.audit) && Array.isArray(obj.expenses);
+        };
+        try { if (raw) { const parsed = JSON.parse(raw); if (isValidStore(parsed)) saved = parsed; } } catch { saved = null; }
         if (!saved && backupRaw) {
-          try { saved = JSON.parse(backupRaw) as Partial<StoreData>; raw = backupRaw; } catch { saved = null; }
+          try { const parsed = JSON.parse(backupRaw); if (isValidStore(parsed)) { saved = parsed; raw = backupRaw; } } catch { saved = null; }
         }
+        // Never initialize over missing, corrupt, or structurally incomplete persisted data.
+        if (!saved && (primaryRaw || backupRaw)) throw new Error('Stored data failed validation; refusing to replace it with empty state.');
         if (saved) {
           const employees = saved.employees?.length ? saved.employees : [owner];
           setData({
@@ -370,13 +380,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const serialized = JSON.stringify(data);
     // Serialize writes so rapid updates (e.g. checkout/stock) cannot race and overwrite newer state.
     saveChain.current = saveChain.current
-      .catch(() => undefined)
       .then(async () => {
+        // Verify the primary write by reading it back before refreshing the recovery copy.
         await AsyncStorage.setItem(STORAGE_KEY, serialized);
-        // Keep a second verified recovery copy in the app's private storage.
+        const verify = await AsyncStorage.getItem(STORAGE_KEY);
+        if (verify !== serialized) throw new Error('Local save verification failed.');
         await AsyncStorage.setItem(STORAGE_BACKUP_KEY, serialized);
+        const backupVerify = await AsyncStorage.getItem(STORAGE_BACKUP_KEY);
+        if (backupVerify !== serialized) throw new Error('Recovery copy verification failed.');
       })
-      .catch(() => undefined);
+      .catch((error) => {
+        // Preserve the rejected save state for diagnostics; do not silently pretend it was saved.
+        console.warn('Makhzani local persistence error:', error);
+      });
 
     // Windows desktop: when the owner selects a Google Drive for desktop folder,
     // keep a current backup and one dated snapshot per day after each data change.
@@ -692,10 +708,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const login = useCallback((pin: string) => {
     const employee = data.employees.find((item) => item.pin === pin && item.active);
     if (!employee) return false;
-    setData({ ...data, sessionUserId: employee.id });
+    setData((current) => ({ ...current, sessionUserId: employee.id }));
     return true;
-  }, [data]);
-  const logout = useCallback(() => setData({ ...data, sessionUserId: null }), [data]);
+  }, [data.employees]);
+  const logout = useCallback(() => setData((current) => ({ ...current, sessionUserId: null })), []);
 
   const addExpense = useCallback((title: string, amount: number, note = '', createdAt = new Date().toISOString()) => {
     const cleanTitle = title.trim();
