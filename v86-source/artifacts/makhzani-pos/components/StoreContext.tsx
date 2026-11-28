@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import React, {
   createContext,
   ReactNode,
@@ -310,6 +311,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // If local storage cannot be read, never allow an empty state to overwrite it.
   const [hydrationFailed, setHydrationFailed] = useState(false);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const latestData = useRef(data);
+  latestData.current = data;
+
+  const enqueueLocalSave = useCallback((snapshot: StoreData) => {
+    const serialized = JSON.stringify(snapshot);
+    saveChain.current = saveChain.current.then(async () => {
+      await AsyncStorage.setItem(STORAGE_KEY, serialized);
+      const primary = await AsyncStorage.getItem(STORAGE_KEY);
+      if (primary !== serialized) throw new Error('Local save verification failed.');
+      await AsyncStorage.setItem(STORAGE_BACKUP_KEY, serialized);
+      const backup = await AsyncStorage.getItem(STORAGE_BACKUP_KEY);
+      if (backup !== serialized) throw new Error('Recovery copy verification failed.');
+    }).catch((error) => console.warn('Makhzani local persistence error:', error));
+    return saveChain.current;
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -377,22 +393,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!ready || hydrationFailed) return;
-    const serialized = JSON.stringify(data);
-    // Serialize writes so rapid updates (e.g. checkout/stock) cannot race and overwrite newer state.
-    saveChain.current = saveChain.current
-      .then(async () => {
-        // Verify the primary write by reading it back before refreshing the recovery copy.
-        await AsyncStorage.setItem(STORAGE_KEY, serialized);
-        const verify = await AsyncStorage.getItem(STORAGE_KEY);
-        if (verify !== serialized) throw new Error('Local save verification failed.');
-        await AsyncStorage.setItem(STORAGE_BACKUP_KEY, serialized);
-        const backupVerify = await AsyncStorage.getItem(STORAGE_BACKUP_KEY);
-        if (backupVerify !== serialized) throw new Error('Recovery copy verification failed.');
-      })
-      .catch((error) => {
-        // Preserve the rejected save state for diagnostics; do not silently pretend it was saved.
-        console.warn('Makhzani local persistence error:', error);
-      });
+    void enqueueLocalSave(data);
 
     // Windows desktop: when the owner selects a Google Drive for desktop folder,
     // keep a current backup and one dated snapshot per day after each data change.
@@ -405,7 +406,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       window.makhzaniDesktop.writeBackup(backup).catch(() => undefined);
     }
-  }, [data, ready, hydrationFailed]);
+  }, [data, ready, hydrationFailed, enqueueLocalSave]);
+
+  // Flush the latest snapshot when Android backgrounds the app.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' && ready && !hydrationFailed) void enqueueLocalSave(latestData.current);
+    });
+    return () => subscription.remove();
+  }, [ready, hydrationFailed, enqueueLocalSave]);
 
   const currentUser = data.employees.find((employee) => employee.id === data.sessionUserId && employee.active) ?? null;
 
