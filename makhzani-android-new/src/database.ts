@@ -317,9 +317,9 @@ export function getDashboard() {
       "(SELECT COUNT(*) FROM products WHERE is_active=1) AS product_count, " +
       "(SELECT COUNT(*) FROM products WHERE is_active=1 AND quantity<=min_quantity) AS low_stock, " +
       "COALESCE((SELECT SUM(total) FROM sales WHERE date(created_at,'localtime')=date('now','localtime')),0) AS gross_today, " +
-      "COALESCE((SELECT SUM(total) FROM returns WHERE date(created_at)=date('now','localtime')),0) AS returns_today, " +
+      "COALESCE((SELECT SUM(total) FROM returns WHERE date(created_at,'localtime')=date('now','localtime')),0) AS returns_today, " +
       "COALESCE((SELECT SUM(profit) FROM sales WHERE date(created_at)=date('now','localtime')),0) - " +
-      "COALESCE((SELECT SUM((ri.unit_price-ri.cost_price)*ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE date(r.created_at)=date('now','localtime')),0) AS profit_today"
+      "COALESCE((SELECT SUM((ri.unit_price-ri.cost_price)*ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE date(r.created_at,'localtime')=date('now','localtime')),0) AS profit_today"
   );
 }
 
