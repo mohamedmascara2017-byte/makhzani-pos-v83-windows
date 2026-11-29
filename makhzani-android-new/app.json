@@ -12,7 +12,13 @@
       "allowBackup": false
     },
     "plugins": [
-      "expo-sqlite"
+      "expo-sqlite",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "السماح لمخزني باستخدام الكاميرا لقراءة الباركود"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
