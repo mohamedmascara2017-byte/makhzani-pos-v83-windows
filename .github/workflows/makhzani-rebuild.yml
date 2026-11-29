@@ -19,6 +19,9 @@ jobs:
       - name: Install dependencies
         working-directory: makhzani-android-new
         run: npm install
+      - name: Align Expo SDK dependencies
+        working-directory: makhzani-android-new
+        run: npx expo install --fix
       - name: Expo prebuild
         working-directory: makhzani-android-new
         run: npx expo prebuild --platform android
