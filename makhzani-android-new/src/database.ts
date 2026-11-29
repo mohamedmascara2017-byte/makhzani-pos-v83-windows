@@ -402,7 +402,7 @@ export function addPurchase(productId: number, quantity: number, unitCost: numbe
   return addPurchaseBatch([{ product_id: productId, quantity, unit_cost: unitCost }], supplier);
 }
 
-export function getExpenses(limit = 100) {
+export function addExpense(amount: number, note: string, category: string) {\n  if (!Number.isFinite(amount) || amount <= 0) throw new Error("أدخل مبلغاً صحيحاً للمصروف");\n  db.runSync("INSERT INTO expenses (amount,note,category) VALUES (?,?,?)", [amount, note || "", category || "عام"]);\n}\n\nexport function getExpenses(limit = 100) {
   return db.getAllSync<any>("SELECT * FROM expenses ORDER BY id DESC LIMIT ?", [limit]);
 }
 
