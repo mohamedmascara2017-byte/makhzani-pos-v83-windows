@@ -25,11 +25,16 @@ jobs:
       - name: Expo prebuild
         working-directory: makhzani-android-new
         run: npx expo prebuild --platform android
-      - name: Diagnose Expo module resolution
+      - name: Inspect Expo autolinking output
         working-directory: makhzani-android-new
         run: |
-          npx expo-modules-autolinking resolve --platform android > autolinking-android.json
-          node -e "const d=require('./autolinking-android.json'); console.log(JSON.stringify(d.modules.map((m,i)=>({index:i,name:m.packageName,version:m.packageVersion,projects:m.projects})),null,2))"
+          set +e
+          npx expo-modules-autolinking resolve --platform android > autolinking-android.txt 2> autolinking-error.txt
+          echo "===== AUTOLINKING STDOUT (first 240 lines) ====="
+          sed -n '1,240p' autolinking-android.txt
+          echo "===== AUTOLINKING STDERR (first 120 lines) ====="
+          sed -n '1,120p' autolinking-error.txt
+          echo "===== END AUTOLINKING DIAGNOSTICS ====="
       - name: Build APK
         working-directory: makhzani-android-new/android
         run: |
