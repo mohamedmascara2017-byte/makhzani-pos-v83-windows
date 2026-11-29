@@ -95,6 +95,7 @@ export function initializeDatabase() {
   ensureColumn("products", "offer_quantity", "REAL NOT NULL DEFAULT 0");
   ensureColumn("products", "offer_price", "REAL NOT NULL DEFAULT 0");
   ensureColumn("products", "is_active", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn("sales", "discount", "REAL NOT NULL DEFAULT 0");
   ensureColumn("sales", "invoice_number", "TEXT");
   ensureColumn("sales", "returned_total", "REAL NOT NULL DEFAULT 0");
   ensureColumn("sales", "profit", "REAL NOT NULL DEFAULT 0");
@@ -254,13 +255,13 @@ function lineTotal(product: any, quantity: number) {
   return quantity * Number(product.price);
 }
 
-export function createSale(items: CartLineInput[], paymentMethod: string, cartName: string) {
+export function createSale(items: CartLineInput[], paymentMethod: string, cartName: string, discountAmount = 0) {
   if (!items.length) throw new Error("السلة فارغة");
   let saleId = 0;
   db.withTransactionSync(() => {
     const lines: any[] = [];
-    let total = 0;
-    let profit = 0;
+    let subtotal = 0;
+    let totalCost = 0;
     for (const input of items) {
       const quantity = Number(input.quantity);
       if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("كمية البيع غير صحيحة");
@@ -268,26 +269,42 @@ export function createSale(items: CartLineInput[], paymentMethod: string, cartNa
       if (!product) throw new Error("أحد المنتجات غير موجود");
       if (Number(product.quantity) < quantity) throw new Error("الكمية غير كافية للمنتج: " + product.name);
       const amount = lineTotal(product, quantity);
-      const cost = Number(product.cost || 0);
-      total += amount;
-      profit += amount - cost * quantity;
+      const cost = Number(product.cost || 0) * quantity;
+      subtotal += amount;
+      totalCost += cost;
       lines.push({ product, quantity, amount, cost });
     }
+    const discount = Number(discountAmount || 0);
+    if (!Number.isFinite(discount) || discount < 0 || discount > subtotal + 0.000001) {
+      throw new Error("قيمة الخصم أكبر من إجمالي الفاتورة أو غير صحيحة");
+    }
+    const total = Math.max(0, subtotal - discount);
+    let allocatedDiscount = 0;
+    let profit = 0;
+    const finalLines = lines.map((item, index) => {
+      const share = index === lines.length - 1
+        ? discount - allocatedDiscount
+        : subtotal > 0 ? discount * item.amount / subtotal : 0;
+      allocatedDiscount += share;
+      const finalAmount = Math.max(0, item.amount - share);
+      profit += finalAmount - item.cost;
+      return { ...item, finalAmount };
+    });
     const sale = db.runSync(
-      "INSERT INTO sales(total,profit,payment_method,cart_name,employee_id,employee_name) VALUES(?,?,?,?,?,?)",
-      [total, profit, paymentMethod, cartName, getCurrentEmployee()?.id || "", getCurrentEmployee()?.name || "النظام"]
+      "INSERT INTO sales(total,discount,profit,payment_method,cart_name,employee_id,employee_name) VALUES(?,?,?,?,?,?,?)",
+      [total, discount, profit, paymentMethod, cartName, getCurrentEmployee()?.id || "", getCurrentEmployee()?.name || "النظام"]
     );
     saleId = Number(sale.lastInsertRowId);
     const invoice = "MZ-" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "-" + String(saleId).padStart(5, "0");
     db.runSync("UPDATE sales SET invoice_number=? WHERE id=?", [invoice, saleId]);
-    for (const item of lines) {
+    for (const item of finalLines) {
       db.runSync(
         "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,cost_price,line_total) VALUES(?,?,?,?,?,?)",
-        [saleId, item.product.id, item.quantity, Number(item.product.price), item.cost, item.amount]
+        [saleId, item.product.id, item.quantity, Number(item.product.price), Number(item.product.cost || 0), item.finalAmount]
       );
       db.runSync("UPDATE products SET quantity=quantity-? WHERE id=?", [item.quantity, item.product.id]);
     }
-    writeAudit(getCurrentEmployee()?.name || "النظام", "إتمام بيع", "فاتورة " + invoice + " · " + total);
+    writeAudit(getCurrentEmployee()?.name || "النظام", "إتمام بيع", "فاتورة " + invoice + " · " + total + " · خصم " + discount);
   });
   return saleId;
 }
