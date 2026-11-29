@@ -31,6 +31,7 @@ export default function App(){
  const [products,setProducts]=useState<any[]>([]),[sales,setSales]=useState<any[]>([]),[purchases,setPurchases]=useState<any[]>([]),[expenses,setExpenses]=useState<any[]>([]);
  const [dash,setDash]=useState<any>({}),[period,setPeriod]=useState<"today"|"month"|"all">("today"),[report,setReport]=useState<any>({});
  const [store,setStore]=useState("مخزني"),[search,setSearch]=useState(""),[scan,setScan]=useState("");
+ const [amountProduct,setAmountProduct]=useState(0),[amountToSell,setAmountToSell]=useState("");
  const [carts,setCarts]=useState<Cart[]>([{id:"1",name:"السلة 1",items:[]}]),[activeId,setActiveId]=useState("1"),[payment,setPayment]=useState("cash");
  const [modal,setModal]=useState<"product"|"purchase"|"expense"|"return"|null>(null),[edit,setEdit]=useState<any>(null);
  const [pf,setPf]=useState<any>({name:"",price:"",cost:"",quantity:"",unit:"piece",category:"",min:"0",codes:"",offerQty:"0",offerPrice:"0"});
