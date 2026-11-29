@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "Makhzani",
+    "slug": "makhzani-rebuild",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.makhzani.rebuild",
+      "versionCode": 1,
+      "allowBackup": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
