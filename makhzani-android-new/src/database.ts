@@ -180,9 +180,9 @@ export function searchProducts(query: string) {
   return db.getAllSync<any>(
     "SELECT DISTINCT p.*, COALESCE((SELECT GROUP_CONCAT(b.barcode, ', ') FROM barcodes b WHERE b.product_id=p.id), p.barcode, '') AS barcodes_text " +
       "FROM products p LEFT JOIN barcodes b ON b.product_id=p.id " +
-      "WHERE p.is_active=1 AND (p.name LIKE ? OR p.category LIKE ? OR p.barcode LIKE ? OR b.barcode LIKE ?) " +
+      "WHERE p.is_active=1 AND (p.name LIKE ? OR p.category LIKE ? OR p.barcode LIKE ? OR b.barcode LIKE ? OR p.shared_barcode LIKE ? OR p.variant_name LIKE ?) " +
       "ORDER BY p.name COLLATE NOCASE LIMIT 150",
-    [term, term, term, term]
+    [term, term, term, term, term, term]
   );
 }
 
@@ -515,6 +515,11 @@ export function restoreBackupData(backup: any) {
           columns.map((key) => row[key] === undefined ? null : row[key])
         );
       }
+    }
+    const employeeCount = db.getFirstSync<{ count: number }>("SELECT COUNT(*) AS count FROM employees");
+    if (Number(employeeCount?.count || 0) === 0) {
+      db.runSync("INSERT INTO employees(id,name,username,pin,role,active) VALUES('owner-default','المالك','owner','1234','owner',1)");
+      db.runSync("INSERT OR REPLACE INTO app_settings(key,value) VALUES('current_employee_id','')");
     }
   });
 }
