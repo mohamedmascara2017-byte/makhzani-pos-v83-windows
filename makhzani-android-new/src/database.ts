@@ -111,6 +111,27 @@ export function initializeDatabase() {
   db.execSync(
     "INSERT OR IGNORE INTO barcodes(barcode, product_id) SELECT barcode, id FROM products WHERE barcode IS NOT NULL AND barcode <> '';"
   );
+  db.execSync(
+    "CREATE TABLE IF NOT EXISTS employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE, pin TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'employee', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+  );
+  db.execSync(
+    "CREATE TABLE IF NOT EXISTS inventory_counts (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, employee_name TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');"
+  );
+  db.execSync(
+    "CREATE TABLE IF NOT EXISTS inventory_count_items (id INTEGER PRIMARY KEY AUTOINCREMENT, count_id TEXT NOT NULL REFERENCES inventory_counts(id) ON DELETE CASCADE, product_id INTEGER NOT NULL REFERENCES products(id), product_name TEXT NOT NULL, old_quantity REAL NOT NULL, counted_quantity REAL NOT NULL, difference REAL NOT NULL);"
+  );
+  db.execSync(
+    "CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, employee_name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, details TEXT NOT NULL DEFAULT '');"
+  );
+  const owner = db.getFirstSync<{ id: string }>("SELECT id FROM employees WHERE role='owner' AND active=1 LIMIT 1");
+  if (!owner) {
+    const anyEmployee = db.getFirstSync<{ id: string }>("SELECT id FROM employees LIMIT 1");
+    if (!anyEmployee) {
+      db.runSync("INSERT INTO employees(id,name,username,pin,role,active) VALUES('owner-default','المالك','owner','1234','owner',1)");
+    }
+  }
+  db.execSync("CREATE INDEX IF NOT EXISTS idx_inventory_count_date ON inventory_counts(created_at);");
+  db.execSync("CREATE INDEX IF NOT EXISTS idx_audit_date ON audit_log(created_at);");
   db.execSync("CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at);");
   db.execSync("CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);");
   db.execSync("CREATE INDEX IF NOT EXISTS idx_barcodes_product ON barcodes(product_id);");
@@ -401,4 +422,119 @@ export function restoreBackupData(backup: any) {
       }
     }
   });
+}
+
+
+export type LocalEmployee = { id: string; name: string; username: string; role: "owner" | "employee"; active: boolean };
+
+export function getEmployees(): LocalEmployee[] {
+  return db.getAllSync<LocalEmployee>(
+    "SELECT id,name,username,role,active FROM employees ORDER BY role DESC,name COLLATE NOCASE"
+  );
+}
+
+export function getCurrentEmployee(): LocalEmployee | null {
+  const id = getSetting("current_employee_id", "");
+  if (!id) return null;
+  return db.getFirstSync<LocalEmployee>(
+    "SELECT id,name,username,role,active FROM employees WHERE id=? AND active=1",
+    [id]
+  ) ?? null;
+}
+
+export function loginByPin(pin: string): LocalEmployee | null {
+  const employee = db.getFirstSync<LocalEmployee>(
+    "SELECT id,name,username,role,active FROM employees WHERE pin=? AND active=1 LIMIT 1",
+    [pin]
+  );
+  if (!employee) return null;
+  setSetting("current_employee_id", employee.id);
+  return employee;
+}
+
+export function logoutEmployee() {
+  setSetting("current_employee_id", "");
+}
+
+function writeAudit(employeeName: string, action: string, details: string) {
+  const id = "audit-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+  db.runSync(
+    "INSERT INTO audit_log(id,employee_name,action,details) VALUES(?,?,?,?)",
+    [id, employeeName || "النظام", action, details]
+  );
+}
+
+export function addEmployee(name: string, username: string, pin: string, role: "owner" | "employee" = "employee") {
+  const cleanName = name.trim();
+  const cleanUser = username.trim().toLowerCase();
+  if (!cleanName || !cleanUser) throw new Error("أدخل اسم الموظف واسم المستخدم");
+  if (!/^\d{4,8}$/.test(pin)) throw new Error("رمز PIN يجب أن يتكون من 4 إلى 8 أرقام");
+  if (db.getFirstSync("SELECT id FROM employees WHERE username=?", [cleanUser])) {
+    throw new Error("اسم المستخدم مستخدم بالفعل");
+  }
+  const id = "emp-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+  db.runSync(
+    "INSERT INTO employees(id,name,username,pin,role,active) VALUES(?,?,?,?,?,1)",
+    [id, cleanName, cleanUser, pin, role]
+  );
+  writeAudit(getCurrentEmployee()?.name || "النظام", "إضافة مستخدم", cleanName + " (" + role + ")");
+  return id;
+}
+
+export function setEmployeeActive(id: string, active: boolean) {
+  const current = getCurrentEmployee();
+  const target = db.getFirstSync<any>("SELECT * FROM employees WHERE id=?", [id]);
+  if (!target) throw new Error("الموظف غير موجود");
+  if (!active && current?.id === id) throw new Error("لا يمكنك إيقاف حسابك الحالي");
+  if (!active && target.role === "owner") {
+    const owners = db.getFirstSync<{ count: number }>("SELECT COUNT(*) AS count FROM employees WHERE role='owner' AND active=1");
+    if (Number(owners?.count || 0) <= 1) throw new Error("يجب أن يبقى مالك واحد نشط على الأقل");
+  }
+  db.runSync("UPDATE employees SET active=? WHERE id=?", [active ? 1 : 0, id]);
+  writeAudit(current?.name || "النظام", active ? "تفعيل موظف" : "إيقاف موظف", target.name);
+}
+
+export function changeEmployeePin(oldPin: string, newPin: string) {
+  const current = getCurrentEmployee();
+  if (!current) throw new Error("سجّل الدخول أولاً");
+  if (!/^\d{4,8}$/.test(newPin)) throw new Error("رمز PIN الجديد يجب أن يكون من 4 إلى 8 أرقام");
+  const row = db.getFirstSync<{ id: string }>("SELECT id FROM employees WHERE id=? AND pin=?", [current.id, oldPin]);
+  if (!row) throw new Error("رمز PIN الحالي غير صحيح");
+  db.runSync("UPDATE employees SET pin=? WHERE id=?", [newPin, current.id]);
+  writeAudit(current.name, "تغيير PIN", current.name);
+}
+
+export function saveInventoryCount(entries: { product_id: number; counted_quantity: number }[], notes: string) {
+  if (!entries.length) throw new Error("لا توجد منتجات للجرد");
+  const employee = getCurrentEmployee();
+  const id = "count-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+  db.withTransactionSync(() => {
+    db.runSync(
+      "INSERT INTO inventory_counts(id,employee_name,notes) VALUES(?,?,?)",
+      [id, employee?.name || "النظام", notes.trim()]
+    );
+    for (const entry of entries) {
+      if (!Number.isFinite(entry.counted_quantity) || entry.counted_quantity < 0) {
+        throw new Error("توجد كمية جرد غير صحيحة");
+      }
+      const product = db.getFirstSync<any>("SELECT * FROM products WHERE id=? AND is_active=1", [entry.product_id]);
+      if (!product) throw new Error("أحد المنتجات لم يعد موجوداً");
+      const difference = entry.counted_quantity - Number(product.quantity);
+      db.runSync(
+        "INSERT INTO inventory_count_items(count_id,product_id,product_name,old_quantity,counted_quantity,difference) VALUES(?,?,?,?,?,?)",
+        [id, product.id, product.name, Number(product.quantity), entry.counted_quantity, difference]
+      );
+      db.runSync("UPDATE products SET quantity=? WHERE id=?", [entry.counted_quantity, product.id]);
+    }
+    writeAudit(employee?.name || "النظام", "جرد المخزون", entries.length + " منتج");
+  });
+  return id;
+}
+
+export function getInventoryCounts(limit = 50) {
+  return db.getAllSync<any>("SELECT * FROM inventory_counts ORDER BY created_at DESC LIMIT ?", [limit]);
+}
+
+export function getAuditLog(limit = 200) {
+  return db.getAllSync<any>("SELECT * FROM audit_log ORDER BY created_at DESC,id DESC LIMIT ?", [limit]);
 }
