@@ -12,7 +12,6 @@
       "allowBackup": false
     },
     "plugins": [
-      "expo-router",
       "expo-sqlite"
     ],
     "experiments": {
