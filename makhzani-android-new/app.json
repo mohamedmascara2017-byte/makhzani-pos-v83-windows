@@ -19,9 +19,6 @@
           "cameraPermission": "السماح لمخزني باستخدام الكاميرا لقراءة الباركود"
         }
       ]
-    ],
-    "experiments": {
-      "typedRoutes": true
-    }
+    ]
   }
 }
