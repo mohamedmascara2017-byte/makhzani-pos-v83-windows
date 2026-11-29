@@ -24,7 +24,13 @@ jobs:
         run: npx expo prebuild --platform android
       - name: Build APK
         working-directory: makhzani-android-new/android
-        run: ./gradlew assembleRelease
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew assembleRelease && exit 0
+            echo "Build attempt $attempt failed; waiting before retry..."
+            sleep 45
+          done
+          exit 1
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
