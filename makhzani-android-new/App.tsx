@@ -6,15 +6,15 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import * as DocumentPicker from "expo-document-picker";
 import * as Print from "expo-print";
-import { addExpense, addPurchase, createReturn, createSale, generateInternalBarcode, getDashboard, getExpenses, getProducts, getPurchases, getReportSummary, getSaleDetails, getSales, getSetting, initializeDatabase, removeProduct, saveProduct, searchProducts, setSetting, exportBackupData, restoreBackupData } from "./src/database";
+import { addExpense, addPurchase, createReturn, createSale, generateInternalBarcode, getDashboard, getExpenses, getProducts, getPurchases, getReportSummary, getSaleDetails, getSales, getSetting, initializeDatabase, removeProduct, saveProduct, searchProducts, setSetting, exportBackupData, restoreBackupData, getEmployees, getCurrentEmployee, loginByPin, logoutEmployee, addEmployee, setEmployeeActive, changeEmployeePin, saveInventoryCount, getInventoryCounts, getAuditLog } from "./src/database";
 
-type Screen = "home"|"sell"|"products"|"purchases"|"expenses"|"returns"|"reports"|"settings";
+type Screen = "home"|"sell"|"products"|"purchases"|"expenses"|"returns"|"reports"|"inventory"|"employees"|"audit"|"settings";
 type CartLine = { product_id:number; quantity:number };
 type Cart = { id:string; name:string; items:CartLine[] };
 const nav:{key:Screen;label:string}[]=[
  {key:"home",label:"الرئيسية"},{key:"sell",label:"البيع"},{key:"products",label:"المنتجات"},
  {key:"purchases",label:"المشتريات"},{key:"expenses",label:"المصاريف"},{key:"returns",label:"المرتجعات"},
- {key:"reports",label:"التقارير"},{key:"settings",label:"الإعدادات"}
+ {key:"reports",label:"التقارير"},{key:"inventory",label:"الجرد"},{key:"employees",label:"الموظفون"},{key:"audit",label:"سجل العمليات"},{key:"settings",label:"الإعدادات"}
 ];
 const val=(v:string)=>Number(String(v).replace(",","."))||0;
 const money=(v:number)=>(Number(v||0)/100).toLocaleString("fr-FR",{minimumFractionDigits:2,maximumFractionDigits:2})+" دج";
@@ -28,6 +28,9 @@ function Empty({label}:any){return <Text style={s.empty}>{label}</Text>}
 
 export default function App(){
  const [ready,setReady]=useState(false),[screen,setScreen]=useState<Screen>("home");
+ const [employee,setEmployee]=useState<any>(null),[employees,setEmployees]=useState<any[]>([]),[pin,setPin]=useState(""),[employeeForm,setEmployeeForm]=useState({name:"",username:"",pin:"",role:"employee" as "employee"|"owner"});
+ const [inventoryCounts,setInventoryCounts]=useState<Record<number,string>>({}),[auditRows,setAuditRows]=useState<any[]>([]),[countNotes,setCountNotes]=useState("");
+ const [oldPin,setOldPin]=useState(""),[newPin,setNewPin]=useState("");
  const [products,setProducts]=useState<any[]>([]),[sales,setSales]=useState<any[]>([]),[purchases,setPurchases]=useState<any[]>([]),[expenses,setExpenses]=useState<any[]>([]);
  const [dash,setDash]=useState<any>({}),[period,setPeriod]=useState<"today"|"month"|"all">("today"),[report,setReport]=useState<any>({});
  const [store,setStore]=useState("مخزني"),[search,setSearch]=useState(""),[scan,setScan]=useState("");
@@ -40,8 +43,8 @@ export default function App(){
  const [cameraPermission,requestCameraPermission]=useCameraPermissions();
  const [cameraOpen,setCameraOpen]=useState(false),[cameraTarget,setCameraTarget]=useState<"sell"|"product">("sell");
 
- const refresh=()=>{setProducts(getProducts());setSales(getSales());setPurchases(getPurchases());setExpenses(getExpenses());setDash(getDashboard());setReport(getReportSummary(period));};
- useEffect(()=>{try{initializeDatabase();setStore(getSetting("store_name","مخزني"));const raw=getSetting("open_carts","");if(raw){const parsed=JSON.parse(raw);if(Array.isArray(parsed)&&parsed.length){setCarts(parsed);setActiveId(parsed[0].id);}}setProducts(getProducts());setSales(getSales());setPurchases(getPurchases());setExpenses(getExpenses());setDash(getDashboard());setReport(getReportSummary("today"));setReady(true);}catch(e:any){Alert.alert("خطأ",e?.message||"تعذر فتح قاعدة البيانات");}},[]);
+ const refresh=()=>{setProducts(getProducts());setSales(getSales());setPurchases(getPurchases());setExpenses(getExpenses());setDash(getDashboard());setReport(getReportSummary(period));setEmployees(getEmployees());setEmployee(getCurrentEmployee());setAuditRows(getAuditLog(200));};
+ useEffect(()=>{try{initializeDatabase();setStore(getSetting("store_name","مخزني"));const raw=getSetting("open_carts","");if(raw){const parsed=JSON.parse(raw);if(Array.isArray(parsed)&&parsed.length){setCarts(parsed);setActiveId(parsed[0].id);}}setProducts(getProducts());setSales(getSales());setPurchases(getPurchases());setExpenses(getExpenses());setDash(getDashboard());setReport(getReportSummary("today"));setEmployees(getEmployees());setEmployee(getCurrentEmployee());setAuditRows(getAuditLog(200));setReady(true);}catch(e:any){Alert.alert("خطأ",e?.message||"تعذر فتح قاعدة البيانات");}},[]);
  useEffect(()=>{if(ready)setReport(getReportSummary(period));},[period,ready]);
  const active=carts.find(c=>c.id===activeId)||carts[0];
  const persist=(next:Cart[])=>{setCarts(next);setSetting("open_carts",JSON.stringify(next));};
