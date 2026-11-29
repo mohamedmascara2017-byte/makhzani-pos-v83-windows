@@ -184,12 +184,14 @@ export function saveProduct(input: ProductInput) {
       }
       db.runSync("INSERT OR REPLACE INTO barcodes(barcode,product_id) VALUES(?,?)", [code, productId]);
     }
+    writeAudit(getCurrentEmployee()?.name || "النظام", input.id ? "تعديل منتج" : "إضافة منتج", name);
   });
   return productId;
 }
 
 export function removeProduct(id: number) {
   db.runSync("UPDATE products SET is_active=0 WHERE id=?", [id]);
+  writeAudit(getCurrentEmployee()?.name || "النظام", "حذف منتج", String(id));
 }
 
 export function generateInternalBarcode() {
@@ -248,6 +250,7 @@ export function createSale(items: CartLineInput[], paymentMethod: string, cartNa
       );
       db.runSync("UPDATE products SET quantity=quantity-? WHERE id=?", [item.quantity, item.product.id]);
     }
+    writeAudit(getCurrentEmployee()?.name || "النظام", "إتمام بيع", "فاتورة " + invoice + " · " + total);
   });
   return saleId;
 }
@@ -297,6 +300,7 @@ export function createReturn(saleId: number, entries: { sale_item_id: number; qu
       db.runSync("UPDATE products SET quantity=quantity+? WHERE id=?", [item.quantity, item.item.product_id]);
     }
     db.runSync("UPDATE sales SET returned_total=returned_total+? WHERE id=?", [total, saleId]);
+    writeAudit(getCurrentEmployee()?.name || "النظام", "مرتجع بيع", "فاتورة " + saleId + " · " + total);
   });
   return returnId;
 }
@@ -315,6 +319,7 @@ export function addPurchase(productId: number, quantity: number, unitCost: numbe
     const newQty = oldQty + quantity;
     const averageCost = newQty > 0 ? ((oldQty * Number(product.cost)) + total) / newQty : unitCost;
     db.runSync("UPDATE products SET quantity=?,cost=? WHERE id=?", [newQty, averageCost, productId]);
+    writeAudit(getCurrentEmployee()?.name || "النظام", "تسجيل شراء", product.name + " · " + quantity + " · " + total);
   });
   return purchaseId;
 }
@@ -322,6 +327,7 @@ export function addPurchase(productId: number, quantity: number, unitCost: numbe
 export function addExpense(amount: number, note: string, category: string) {
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("أدخل مبلغاً صحيحاً");
   db.runSync("INSERT INTO expenses(amount,note,category) VALUES(?,?,?)", [amount, note.trim(), category.trim() || "عام"]);
+  writeAudit(getCurrentEmployee()?.name || "النظام", "تسجيل مصروف", category + " · " + amount);
 }
 
 export function getExpenses(limit = 100) {
@@ -386,7 +392,7 @@ export function setSetting(key: string, value: string) {
 }
 
 
-const BACKUP_TABLES = ["products","barcodes","sales","sale_items","returns","return_items","expenses","purchases","purchase_items","app_settings"] as const;
+const BACKUP_TABLES = ["products","barcodes","sales","sale_items","returns","return_items","expenses","purchases","purchase_items","inventory_counts","inventory_count_items","audit_log","employees","app_settings"] as const;
 
 export function exportBackupData() {
   const data: Record<string, any[]> = {};
@@ -401,6 +407,7 @@ export function restoreBackupData(backup: any) {
     throw new Error("ملف النسخة الاحتياطية غير صالح أو لا يخص مخزني");
   }
   for (const table of BACKUP_TABLES) {
+    if (backup.data[table] === undefined) backup.data[table] = [];
     if (!Array.isArray(backup.data[table])) throw new Error("النسخة الاحتياطية ناقصة: " + table);
   }
   db.withTransactionSync(() => {
