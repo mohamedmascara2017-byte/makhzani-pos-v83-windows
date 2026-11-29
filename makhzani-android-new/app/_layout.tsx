@@ -1,1 +1,0 @@
-import { Stack } from "expo-router";\nexport default function Layout(){return <Stack screenOptions={{headerShown:false}}/>;}\n
