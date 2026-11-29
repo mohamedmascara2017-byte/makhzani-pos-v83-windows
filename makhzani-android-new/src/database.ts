@@ -216,8 +216,15 @@ export function saveProduct(input: ProductInput) {
 }
 
 export function removeProduct(id: number) {
+  const product = db.getFirstSync<any>("SELECT name FROM products WHERE id=? AND is_active=1", [id]);
+  if (!product) throw new Error("المنتج غير موجود");
+  const usedInSales = db.getFirstSync<any>("SELECT id FROM sale_items WHERE product_id=? LIMIT 1", [id]);
+  const usedInPurchases = db.getFirstSync<any>("SELECT id FROM purchase_items WHERE product_id=? LIMIT 1", [id]);
+  if (usedInSales || usedInPurchases) {
+    throw new Error("لا يمكن حذف منتج مرتبط بفواتير أو مشتريات سابقة. اتركه في القائمة أو أوقف بيعه لاحقاً.");
+  }
   db.runSync("UPDATE products SET is_active=0 WHERE id=?", [id]);
-  writeAudit(getCurrentEmployee()?.name || "النظام", "حذف منتج", String(id));
+  writeAudit(getCurrentEmployee()?.name || "النظام", "حذف منتج", product.name);
 }
 
 export function generateInternalBarcode() {
@@ -371,14 +378,15 @@ export function getDashboard() {
       "(SELECT COUNT(*) FROM products WHERE is_active=1 AND quantity<=min_quantity) AS low_stock, " +
       "COALESCE((SELECT SUM(total) FROM sales WHERE date(created_at,'localtime')=date('now','localtime')),0) AS gross_today, " +
       "COALESCE((SELECT SUM(total) FROM returns WHERE date(created_at,'localtime')=date('now','localtime')),0) AS returns_today, " +
-      "COALESCE((SELECT SUM(profit) FROM sales WHERE date(created_at)=date('now','localtime')),0) - " +
-      "COALESCE((SELECT SUM((ri.unit_price-ri.cost_price)*ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE date(r.created_at,'localtime')=date('now','localtime')),0) AS profit_today"
+      "COALESCE((SELECT SUM(profit) FROM sales WHERE date(created_at,'localtime')=date('now','localtime')),0) - " +
+      "COALESCE((SELECT SUM((ri.unit_price-ri.cost_price)*ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE date(r.created_at,'localtime')=date('now','localtime')),0) - " +
+      "COALESCE((SELECT SUM(amount) FROM expenses WHERE date(created_at,'localtime')=date('now','localtime')),0) AS profit_today"
   );
 }
 
 export function getReportSummary(period: "today" | "month" | "all" = "today") {
   const condition = period === "today"
-    ? "date(created_at)=date('now','localtime')"
+    ? "date(created_at,'localtime')=date('now','localtime')"
     : period === "month"
       ? "datetime(created_at,'localtime') >= datetime('now','localtime','start of month')"
       : "1=1";
