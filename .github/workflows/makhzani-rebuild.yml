@@ -1,4 +1,7 @@
 name: Build Makhzani Rebuild APK
+concurrency:
+  group: makhzani-android-${{ github.ref }}
+  cancel-in-progress: true
 on:
   push:
     branches: [makhzani-android-rebuild]
@@ -22,6 +25,9 @@ jobs:
       - name: Align Expo SDK dependencies
         working-directory: makhzani-android-new
         run: npx expo install --fix
+      - name: TypeScript check
+        working-directory: makhzani-android-new
+        run: npx tsc --noEmit
       - name: Expo prebuild
         working-directory: makhzani-android-new
         run: npx expo prebuild --platform android
