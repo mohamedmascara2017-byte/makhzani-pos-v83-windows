@@ -101,6 +101,23 @@ export function initializeDatabase() {
   ensureColumn("returns", "note", "TEXT NOT NULL DEFAULT ''");
   ensureColumn("expenses", "category", "TEXT NOT NULL DEFAULT 'عام'");
   ensureColumn("purchases", "supplier", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("products", "external_id", "TEXT");
+  ensureColumn("products", "variant_name", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("products", "shared_barcode", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("products", "supplier", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("products", "image_uri", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("sales", "external_id", "TEXT");
+  ensureColumn("sales", "employee_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("sales", "employee_name", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("sale_items", "external_id", "TEXT");
+  ensureColumn("purchases", "external_id", "TEXT");
+  ensureColumn("purchases", "employee_name", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("purchase_items", "external_id", "TEXT");
+  ensureColumn("returns", "external_id", "TEXT");
+  ensureColumn("returns", "employee_name", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("return_items", "external_id", "TEXT");
+  ensureColumn("expenses", "external_id", "TEXT");
+  ensureColumn("expenses", "employee_name", "TEXT NOT NULL DEFAULT ''");
 
   db.execSync(
     "UPDATE sale_items SET line_total = quantity * unit_price WHERE line_total = 0 AND quantity > 0;"
@@ -132,6 +149,15 @@ export function initializeDatabase() {
   }
   db.execSync("CREATE INDEX IF NOT EXISTS idx_inventory_count_date ON inventory_counts(created_at);");
   db.execSync("CREATE INDEX IF NOT EXISTS idx_audit_date ON audit_log(created_at);");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_external_id ON products(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_external_id ON sales(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_sale_items_external_id ON sale_items(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_external_id ON purchases(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_items_external_id ON purchase_items(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_returns_external_id ON returns(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_return_items_external_id ON return_items(external_id) WHERE external_id IS NOT NULL;");
+  db.execSync("CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_external_id ON expenses(external_id) WHERE external_id IS NOT NULL;");
+
   db.execSync("CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at);");
   db.execSync("CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);");
   db.execSync("CREATE INDEX IF NOT EXISTS idx_barcodes_product ON barcodes(product_id);");
@@ -237,8 +263,8 @@ export function createSale(items: CartLineInput[], paymentMethod: string, cartNa
       lines.push({ product, quantity, amount, cost });
     }
     const sale = db.runSync(
-      "INSERT INTO sales(total,profit,payment_method,cart_name) VALUES(?,?,?,?)",
-      [total, profit, paymentMethod, cartName]
+      "INSERT INTO sales(total,profit,payment_method,cart_name,employee_id,employee_name) VALUES(?,?,?,?,?,?)",
+      [total, profit, paymentMethod, cartName, getCurrentEmployee()?.id || "", getCurrentEmployee()?.name || "النظام"]
     );
     saleId = Number(sale.lastInsertRowId);
     const invoice = "MZ-" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "-" + String(saleId).padStart(5, "0");
@@ -289,7 +315,7 @@ export function createReturn(saleId: number, entries: { sale_item_id: number; qu
       total += effectivePrice * entry.quantity;
       checked.push({ item, quantity: entry.quantity, effectivePrice });
     }
-    const ret = db.runSync("INSERT INTO returns(sale_id,total,note) VALUES(?,?,?)", [saleId, total, note]);
+    const ret = db.runSync("INSERT INTO returns(sale_id,total,note,employee_name) VALUES(?,?,?,?)", [saleId, total, note, getCurrentEmployee()?.name || "النظام"]);
     returnId = Number(ret.lastInsertRowId);
     for (const item of checked) {
       db.runSync(
@@ -312,7 +338,7 @@ export function addPurchase(productId: number, quantity: number, unitCost: numbe
     const product = db.getFirstSync<any>("SELECT * FROM products WHERE id=? AND is_active=1", [productId]);
     if (!product) throw new Error("المنتج غير موجود");
     const total = quantity * unitCost;
-    const purchase = db.runSync("INSERT INTO purchases(total,supplier) VALUES(?,?)", [total, supplier.trim()]);
+    const purchase = db.runSync("INSERT INTO purchases(total,supplier,employee_name) VALUES(?,?,?)", [total, supplier.trim(), getCurrentEmployee()?.name || "النظام"]);
     purchaseId = Number(purchase.lastInsertRowId);
     db.runSync("INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_cost,line_total) VALUES(?,?,?,?,?)", [purchaseId, productId, quantity, unitCost, total]);
     const oldQty = Number(product.quantity);
@@ -326,7 +352,7 @@ export function addPurchase(productId: number, quantity: number, unitCost: numbe
 
 export function addExpense(amount: number, note: string, category: string) {
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("أدخل مبلغاً صحيحاً");
-  db.runSync("INSERT INTO expenses(amount,note,category) VALUES(?,?,?)", [amount, note.trim(), category.trim() || "عام"]);
+  db.runSync("INSERT INTO expenses(amount,note,category,employee_name) VALUES(?,?,?,?)", [amount, note.trim(), category.trim() || "عام", getCurrentEmployee()?.name || "النظام"]);
   writeAudit(getCurrentEmployee()?.name || "النظام", "تسجيل مصروف", category + " · " + amount);
 }
 
@@ -479,6 +505,10 @@ export function addEmployee(name: string, username: string, pin: string, role: "
   if (db.getFirstSync("SELECT id FROM employees WHERE username=?", [cleanUser])) {
     throw new Error("اسم المستخدم مستخدم بالفعل");
   }
+  if (db.getFirstSync("SELECT id FROM employees WHERE pin=? AND active=1", [pin])) {
+    throw new Error("رمز PIN مستخدم من موظف آخر");
+  }
+
   const id = "emp-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
   db.runSync(
     "INSERT INTO employees(id,name,username,pin,role,active) VALUES(?,?,?,?,?,1)",
@@ -505,6 +535,9 @@ export function changeEmployeePin(oldPin: string, newPin: string) {
   const current = getCurrentEmployee();
   if (!current) throw new Error("سجّل الدخول أولاً");
   if (!/^\d{4,8}$/.test(newPin)) throw new Error("رمز PIN الجديد يجب أن يكون من 4 إلى 8 أرقام");
+  if (db.getFirstSync("SELECT id FROM employees WHERE pin=? AND id<>? AND active=1", [newPin, current.id])) {
+    throw new Error("رمز PIN الجديد مستخدم من موظف آخر");
+  }
   const row = db.getFirstSync<{ id: string }>("SELECT id FROM employees WHERE id=? AND pin=?", [current.id, oldPin]);
   if (!row) throw new Error("رمز PIN الحالي غير صحيح");
   db.runSync("UPDATE employees SET pin=? WHERE id=?", [newPin, current.id]);
