@@ -256,14 +256,16 @@ export default function App(){
  const home=()=> <View>
   <Text style={s.welcome}>مرحباً بك في {store}</Text>
   <View style={s.grid}>
-   {[[ "مبيعات اليوم",money(dash.gross_today) ],["ربح اليوم",money(dash.profit_today)],["المنتجات",String(dash.product_count||0)],["نقص المخزون",String(dash.low_stock||0)]].map((a,i)=><View key={i} style={s.metric}><Text style={s.metricTitle}>{a[0]}</Text><Text style={s.metricValue}>{a[1]}</Text></View>)}
+   {[["مبيعات اليوم",money(dash.gross_today)],["ربح اليوم",money(dash.profit_today)],["المنتجات",String(dash.product_count||0)],["نقص المخزون",String(dash.low_stock||0)]].map((a,i)=><View key={i} style={s.metric}><Text style={s.metricTitle}>{a[0]}</Text><Text style={s.metricValue}>{a[1]}</Text></View>)}
   </View>
-  <Panel title="اختصارات"><View style={s.wrap}>{[["بيع","sell"],["منتج جديد","new"],["شراء","purchases"],["مصروف","expenses"],["مرتجع","returns"],["تقارير","reports"]].map(([a,b])=><Pressable key={b} style={s.shortcut} onPress={()=>{if(employee?.role!=="owner"&&["purchases","expenses"].includes(b)){Alert.alert("صلاحية غير متاحة","هذه الوظيفة متاحة للمالك فقط");return;}if(b==="new"){if(employee?.role==="owner")openProduct();else setScreen("products");}else setScreen(b as Screen);}}><Text style={s.shortcutText}>{a}</Text></Pressable>)}</View></Panel>
+  <Panel title="كل وظائف المتجر"><View style={{flexDirection:"row",flexWrap:"wrap",justifyContent:"space-between"}}>
+   {[["🛒","بيع","sell","#E5F1FF"],["📦","المنتجات","products","#E5F8EC"],["📈","التقارير","reports","#FFF1D9"],["🧾","المشتريات","purchases","#F2E9FF"],["💸","المصاريف","expenses","#FFE9E8"],["↩️","المرتجعات","returns","#E7F8F7"],["📋","الجرد","inventory","#FFF4E5"],["👥","الموظفون","employees","#EAF0FF"],["🕵️","سجل العمليات","audit","#F1F1F1"],["⚙️","الإعدادات والنسخ","settings","#DDEBFF"],["🏷️","ملصقات الباركود","labels","#FFF0F5"],["🔄","تحديث البيانات","refresh","#E7F8EC"]].map(([emoji,label,key,bg])=><Pressable key={key} style={{width:"31%",minHeight:94,backgroundColor:bg,borderRadius:13,marginBottom:10,padding:10,alignItems:"center",justifyContent:"center",borderWidth:1,borderColor:"#ddd"}} onPress={()=>{if(employee?.role!=="owner"&&["purchases","expenses","employees","audit","settings","inventory"].includes(key)){Alert.alert("صلاحية غير متاحة","هذه الوظيفة متاحة للمالك فقط");return;}if(key==="labels"){printBarcodeLabels();return;}if(key==="refresh"){refresh();return;}setScreen(key as Screen);}}><Text style={{fontSize:27,marginBottom:6}}>{emoji}</Text><Text style={{fontSize:12,fontWeight:"900",color:"#111",textAlign:"center"}}>{label}</Text></Pressable>)}
+  </View></Panel>
   <Panel title="تنبيهات المخزون">{products.filter(p=>Number(p.quantity)<=Number(p.min_quantity||0)).slice(0,8).map(p=><View key={p.id} style={s.row}><Text style={s.rowMain}>{p.name}</Text><Text style={s.rowInfo}>المتوفر {p.quantity}</Text></View>)}{!products.some(p=>Number(p.quantity)<=Number(p.min_quantity||0))&&<Empty label="لا توجد تنبيهات حالياً"/>}</Panel>
   <Panel title="آخر الفواتير">{sales.slice(0,5).map(x=><View key={x.id} style={s.row}><View style={{flex:1}}><Text style={s.rowMain}>{x.invoice_number||"فاتورة "+x.id}</Text><Text style={s.small}>{x.created_at}</Text></View><View style={{alignItems:"flex-end"}}><Text style={s.rowMain}>{money(x.total-x.returned_total)}</Text><Pressable onPress={()=>printInvoice(x)}><Text style={s.small}>طباعة / PDF</Text></Pressable></View></View>)}{!sales.length&&<Empty label="لا توجد مبيعات بعد"/>}</Panel>
  </View>;
-
- const sell=()=> <View>
+ 
+const sell=()=> <View>
   <Panel title="بيع سريع">
    <Field label="امسح الباركود أو اكتب اسم المنتج" value={scan} onChangeText={setScan} onSubmitEditing={()=>{const q=scan.trim();const found=searchProducts(q).filter((p:any)=>(p.barcodes_text||"").split(", ").includes(q)||p.barcode===q||p.name.toLowerCase().includes(q.toLowerCase()));if(found.length===1){addToCart(found[0]);setScan("");}else if(found.length===0){Alert.alert("غير موجود","لم نعثر على المنتج.");}}} placeholder="الباركود أو اسم المنتج"/>
    <Btn title="مسح بالكاميرا" light onPress={()=>openCamera("sell")}/>
