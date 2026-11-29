@@ -359,29 +359,47 @@ export function createReturn(saleId: number, entries: { sale_item_id: number; qu
   return returnId;
 }
 
-export function addPurchase(productId: number, quantity: number, unitCost: number, supplier: string) {
-  if (quantity <= 0 || unitCost < 0) throw new Error("تحقق من الكمية وسعر الشراء");
+export function addPurchaseBatch(lines: { product_id: number; quantity: number; unit_cost: number }[], supplier: string) {
+  const selected = lines.filter((line) => Number(line.quantity) > 0);
+  if (!selected.length) throw new Error("أدخل كمية صنف واحد على الأقل");
+  for (const line of selected) {
+    if (!Number.isFinite(line.quantity) || line.quantity <= 0 || !Number.isFinite(line.unit_cost) || line.unit_cost < 0) {
+      throw new Error("تحقق من الكميات وأسعار الشراء");
+    }
+  }
   let purchaseId = 0;
   db.withTransactionSync(() => {
-    const product = db.getFirstSync<any>("SELECT * FROM products WHERE id=? AND is_active=1", [productId]);
-    if (!product) throw new Error("المنتج غير موجود");
-    const total = quantity * unitCost;
-    const purchase = db.runSync("INSERT INTO purchases(total,supplier,employee_name) VALUES(?,?,?)", [total, supplier.trim(), getCurrentEmployee()?.name || "النظام"]);
+    const checked = selected.map((line) => {
+      const product = db.getFirstSync<any>("SELECT * FROM products WHERE id=? AND is_active=1", [line.product_id]);
+      if (!product) throw new Error("أحد المنتجات غير موجود");
+      return { ...line, product, line_total: Number(line.quantity) * Number(line.unit_cost) };
+    });
+    const total = checked.reduce((sum, line) => sum + line.line_total, 0);
+    const employeeName = getCurrentEmployee()?.name || "النظام";
+    const purchase = db.runSync(
+      "INSERT INTO purchases(total,supplier,employee_name) VALUES(?,?,?)",
+      [total, supplier.trim(), employeeName]
+    );
     purchaseId = Number(purchase.lastInsertRowId);
-    db.runSync("INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_cost,line_total) VALUES(?,?,?,?,?)", [purchaseId, productId, quantity, unitCost, total]);
-    const oldQty = Number(product.quantity);
-    const newQty = oldQty + quantity;
-    const averageCost = newQty > 0 ? ((oldQty * Number(product.cost)) + total) / newQty : unitCost;
-    db.runSync("UPDATE products SET quantity=?,cost=? WHERE id=?", [newQty, averageCost, productId]);
-    writeAudit(getCurrentEmployee()?.name || "النظام", "تسجيل شراء", product.name + " · " + quantity + " · " + total);
+    for (const line of checked) {
+      db.runSync(
+        "INSERT INTO purchase_items(purchase_id,product_id,quantity,unit_cost,line_total) VALUES(?,?,?,?,?)",
+        [purchaseId, line.product.id, line.quantity, line.unit_cost, line.line_total]
+      );
+      const oldQty = Number(line.product.quantity);
+      const newQty = oldQty + Number(line.quantity);
+      const averageCost = newQty > 0
+        ? ((oldQty * Number(line.product.cost || 0)) + line.line_total) / newQty
+        : Number(line.unit_cost);
+      db.runSync("UPDATE products SET quantity=?,cost=? WHERE id=?", [newQty, averageCost, line.product.id]);
+    }
+    writeAudit(employeeName, "تسجيل مشتريات", checked.length + " صنف · " + total);
   });
   return purchaseId;
 }
 
-export function addExpense(amount: number, note: string, category: string) {
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error("أدخل مبلغاً صحيحاً");
-  db.runSync("INSERT INTO expenses(amount,note,category,employee_name) VALUES(?,?,?,?)", [amount, note.trim(), category.trim() || "عام", getCurrentEmployee()?.name || "النظام"]);
-  writeAudit(getCurrentEmployee()?.name || "النظام", "تسجيل مصروف", category + " · " + amount);
+export function addPurchase(productId: number, quantity: number, unitCost: number, supplier: string) {
+  return addPurchaseBatch([{ product_id: productId, quantity, unit_cost: unitCost }], supplier);
 }
 
 export function getExpenses(limit = 100) {
@@ -644,4 +662,38 @@ export function getInventoryCounts(limit = 50) {
 
 export function getAuditLog(limit = 200) {
   return db.getAllSync<any>("SELECT * FROM audit_log ORDER BY created_at DESC,id DESC LIMIT ?", [limit]);
+}
+
+
+export function bulkImportProducts(inputs: ProductInput[]) {
+  let imported = 0;
+  let skipped = 0;
+  for (const input of inputs) {
+    const name = String(input.name || "").trim();
+    if (!name) { skipped += 1; continue; }
+    try {
+      let existing: { id: number } | null = null;
+      const codes = Array.from(new Set((input.barcodes || []).map((code) => code.trim()).filter(Boolean)));
+      for (const code of codes) {
+        existing = db.getFirstSync<{ id: number }>(
+          "SELECT p.id FROM products p LEFT JOIN barcodes b ON b.product_id=p.id " +
+          "WHERE p.is_active=1 AND (p.barcode=? OR b.barcode=?) LIMIT 1",
+          [code, code]
+        );
+        if (existing) break;
+      }
+      if (!existing) {
+        existing = db.getFirstSync<{ id: number }>(
+          "SELECT id FROM products WHERE is_active=1 AND name=? AND COALESCE(variant_name,'')=? ORDER BY id LIMIT 1",
+          [name, String(input.variant_name || "").trim()]
+        );
+      }
+      saveProduct({ ...input, id: existing?.id, name });
+      imported += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  if (imported) writeAudit(getCurrentEmployee()?.name || "النظام", "استيراد منتجات", imported + " منتج");
+  return { imported, skipped };
 }

@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "Makhzani",
+    "name": "مخزني POS",
     "slug": "makhzani-rebuild",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "android": {
-      "package": "com.makhzani.rebuild",
+      "package": "com.makhzani.pos",
       "versionCode": 1,
       "allowBackup": false
     },
