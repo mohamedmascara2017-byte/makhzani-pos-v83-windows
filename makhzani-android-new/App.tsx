@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { signIn as cloudSignIn, signOut as cloudSignOut, currentCloudEmail, getLinkedStore, fetchCloudSnapshot, saveCloudSnapshot } from "./src/supabaseSync";
+import { getBaseline, saveBaseline, getConflict, saveConflict, clearConflict, saveSafetyBackup, samePayload } from "./src/autoSync";
+import { buildCloudPayload, applyCloudPayload, isCompleteCloudPayload, cloudPayloadHasBusinessData } from "./src/cloudData";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
@@ -21,7 +24,7 @@ const money=(v:number)=>(Number(v||0)/100).toLocaleString("fr-FR",{minimumFracti
 const unit=(u:string)=>u==="kg"?"كغ":u==="liter"?"لتر":u==="pack"?"حزمة":"قطعة";
 
 function Btn({title,onPress,light=false,disabled=false}:any){return <Pressable disabled={disabled} onPress={onPress} style={[s.btn,light&&s.btnLight,disabled&&{opacity:.4}]}><Text style={[s.btnText,light&&{color:"#111"}]}>{title}</Text></Pressable>}
-function Field({label,value,onChangeText,keyboardType="default",placeholder}:any){return <View style={s.field}><Text style={s.label}>{label}</Text><TextInput style={s.input} value={value} onChangeText={onChangeText} keyboardType={keyboardType} placeholder={placeholder||label} placeholderTextColor="#999" textAlign="right"/></View>}
+function Field({label,value,onChangeText,keyboardType="default",placeholder,secureTextEntry=false}:any){return <View style={s.field}><Text style={s.label}>{label}</Text><TextInput style={s.input} value={value} onChangeText={onChangeText} keyboardType={keyboardType} placeholder={placeholder||label} placeholderTextColor="#999" textAlign="right" secureTextEntry={secureTextEntry}/></View>}
 function Panel({title,children}:any){return <View style={s.panel}>{title?<Text style={s.panelTitle}>{title}</Text>:null}{children}</View>}
 function Choice({label,active,onPress}:any){return <Pressable onPress={onPress} style={[s.choice,active&&s.choiceOn]}><Text style={[s.choiceLabel,active&&{color:"#fff"}]}>{label}</Text></Pressable>}
 function Empty({label}:any){return <Text style={s.empty}>{label}</Text>}
@@ -31,6 +34,12 @@ export default function App(){
  const [employee,setEmployee]=useState<any>(null),[employees,setEmployees]=useState<any[]>([]),[pin,setPin]=useState(""),[employeeForm,setEmployeeForm]=useState({name:"",username:"",pin:"",role:"employee" as "employee"|"owner"});
  const [inventoryCounts,setInventoryCounts]=useState<Record<number,string>>({}),[auditRows,setAuditRows]=useState<any[]>([]),[countNotes,setCountNotes]=useState("");
  const [oldPin,setOldPin]=useState(""),[newPin,setNewPin]=useState("");
+ const [cloudEmail,setCloudEmail]=useState(""),[cloudPassword,setCloudPassword]=useState("");
+ const [cloudStoreId,setCloudStoreId]=useState(""),[cloudRole,setCloudRole]=useState("");
+ const [cloudStatus,setCloudStatus]=useState("لم يتم ربط الحساب السحابي بعد");
+ const [cloudBusy,setCloudBusy]=useState(false),[cloudHasData,setCloudHasData]=useState(false);
+ const [cloudConflict,setCloudConflict]=useState<any>(null);
+
  const [products,setProducts]=useState<any[]>([]),[sales,setSales]=useState<any[]>([]),[purchases,setPurchases]=useState<any[]>([]),[expenses,setExpenses]=useState<any[]>([]);
  const [dash,setDash]=useState<any>({}),[period,setPeriod]=useState<"today"|"month"|"all">("today"),[report,setReport]=useState<any>({});
  const [store,setStore]=useState("مخزني"),[search,setSearch]=useState(""),[scan,setScan]=useState("");
@@ -46,6 +55,76 @@ export default function App(){
  const refresh=()=>{setProducts(getProducts());setSales(getSales());setPurchases(getPurchases());setExpenses(getExpenses());setDash(getDashboard());setReport(getReportSummary(period));setEmployees(getEmployees());setEmployee(getCurrentEmployee());setAuditRows(getAuditLog(200));};
  useEffect(()=>{try{initializeDatabase();setStore(getSetting("store_name","مخزني"));const raw=getSetting("open_carts","");if(raw){const parsed=JSON.parse(raw);if(Array.isArray(parsed)&&parsed.length){setCarts(parsed);setActiveId(parsed[0].id);}}setProducts(getProducts());setSales(getSales());setPurchases(getPurchases());setExpenses(getExpenses());setDash(getDashboard());setReport(getReportSummary("today"));setEmployees(getEmployees());setEmployee(getCurrentEmployee());setAuditRows(getAuditLog(200));setReady(true);}catch(e:any){Alert.alert("خطأ",e?.message||"تعذر فتح قاعدة البيانات");}},[]);
  useEffect(()=>{if(ready)setReport(getReportSummary(period));},[period,ready]);
+
+ useEffect(()=>{
+  if(!ready)return;
+  let mounted=true;
+  (async()=>{
+   const email=await currentCloudEmail();if(!email||!mounted)return;
+   setCloudEmail(email);
+   const linked=await getLinkedStore();if(!mounted)return;
+   setCloudStoreId(linked.storeId);setCloudRole(linked.role);
+   const snapshot=await fetchCloudSnapshot(linked.storeId);if(!mounted)return;
+   setCloudHasData(cloudPayloadHasBusinessData(snapshot.payload));
+   const conflict=await getConflict(linked.storeId);if(mounted)setCloudConflict(conflict);
+   setCloudStatus("متصل بالسحابة · "+(linked.role==="owner"?"مالك":"موظف")+" · المراجعة "+snapshot.revision);
+  })().catch((error:any)=>{if(mounted)setCloudStatus("تعذر الاتصال: "+(error?.message||"تحقق من الإنترنت والحساب"));});
+  return()=>{mounted=false;};
+ },[ready]);
+ useEffect(()=>{
+  if(!ready||!employee)return;
+  let mounted=true,busy=false;
+  const syncOnce=async()=>{
+   if(!mounted||busy||AppState.currentState!=="active")return;
+   busy=true;
+   try{
+    if(!(await currentCloudEmail()))return;
+    const linked=await getLinkedStore();
+    const baseline=await getBaseline(linked.storeId);if(!baseline)return;
+    const pendingConflict=await getConflict(linked.storeId);
+    if(pendingConflict){if(mounted)setCloudConflict(pendingConflict);return;}
+    const local=buildCloudPayload();
+    const remote=await fetchCloudSnapshot(linked.storeId);
+    const localChanged=!samePayload(local,baseline.payload);
+    const cloudChanged=remote.revision!==baseline.revision;
+    if(!cloudChanged){
+     if(localChanged){
+      if(linked.role!=="owner"){if(mounted)setCloudStatus("توجد تغييرات محلية؛ يلزم حساب مالك لرفع لقطة البيانات.");return;}
+      const revision=await saveCloudSnapshot(linked.storeId,local,baseline.revision);
+      await saveBaseline(linked.storeId,revision,local);
+      if(mounted){setCloudStatus("تم رفع التغييرات تلقائياً");setCloudHasData(cloudPayloadHasBusinessData(local));}
+     }
+     return;
+    }
+    if(!localChanged&&isCompleteCloudPayload(remote.payload)&&cloudPayloadHasBusinessData(remote.payload)){
+     const backup=exportBackupData();
+     await saveSafetyBackup(linked.storeId,backup);
+     setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+     applyCloudPayload(remote.payload);
+     await saveBaseline(linked.storeId,remote.revision,remote.payload);
+     if(mounted){refresh();setCloudStatus("تم استقبال تحديثات Windows تلقائياً");setCloudHasData(true);}
+     return;
+    }
+    if(!localChanged&&!cloudPayloadHasBusinessData(remote.payload)){
+     const conflict={cloudRevision:remote.revision,baseRevision:baseline.revision,localPayload:local,cloudPayload:remote.payload,reason:"السحابة فارغة بينما يحتوي الهاتف على بيانات"};
+     await saveConflict(linked.storeId,conflict);if(mounted){setCloudConflict(conflict);setCloudStatus("تعارض: النسخة السحابية فارغة؛ بيانات الهاتف محفوظة.");}return;
+    }
+    if(samePayload(local,remote.payload)){
+     await saveBaseline(linked.storeId,remote.revision,local);return;
+    }
+    const conflict={cloudRevision:remote.revision,baseRevision:baseline.revision,localPayload:local,cloudPayload:remote.payload,reason:"تم تعديل الهاتف والسحابة منذ آخر مزامنة"};
+    await saveConflict(linked.storeId,conflict);
+    if(mounted){setCloudConflict(conflict);setCloudStatus("تعارض يحتاج اختيار النسخة المعتمدة");}
+   }catch(error:any){
+    if(mounted)setCloudStatus("المزامنة متوقفة مؤقتاً: "+(error?.message||"سيعاد المحاولة عند عودة الاتصال"));
+   }finally{busy=false;}
+  };
+  void syncOnce();
+  const timer=setInterval(()=>{void syncOnce();},5000);
+  const subscription=AppState.addEventListener("change",(state)=>{if(state==="active")void syncOnce();});
+  return()=>{mounted=false;clearInterval(timer);subscription.remove();};
+ },[ready,employee?.id]);
+
  const active=carts.find(c=>c.id===activeId)||carts[0];
  const persist=(next:Cart[])=>{setCarts(next);setSetting("open_carts",JSON.stringify(next));};
  const mutateCart=(next:Cart)=>persist(carts.map(c=>c.id===next.id?next:c));
@@ -67,6 +146,56 @@ export default function App(){
  const handleBarcode=(result:any)=>{if(!result?.data)return;setCameraOpen(false);if(cameraTarget==="product"){setPf((old:any)=>({...old,codes:[old.codes,result.data].filter(Boolean).join(", ")}));return;}const found=searchProducts(result.data).find((p:any)=>(p.barcodes_text||"").split(", ").includes(result.data)||p.barcode===result.data);if(found){addToCart(found);Alert.alert("تمت الإضافة",found.name);}else{setScan(result.data);Alert.alert("باركود غير مسجل","أضف هذا الباركود إلى المنتج أولاً: "+result.data);}};
  const backupExport=async()=>{try{const json=JSON.stringify(exportBackupData(),null,2);const uri=(FileSystem.documentDirectory||"")+"makhzani_backup_"+new Date().toISOString().slice(0,10)+".json";await FileSystem.writeAsStringAsync(uri,json,{encoding:FileSystem.EncodingType.UTF8});if(await Sharing.isAvailableAsync()){await Sharing.shareAsync(uri,{mimeType:"application/json",dialogTitle:"حفظ نسخة مخزني"});}else{Alert.alert("تم إنشاء النسخة","ملف النسخة الاحتياطية: "+uri);}}catch(e:any){Alert.alert("تعذر إنشاء النسخة",e?.message||"حدث خطأ");}};
  const backupRestore=async()=>{try{const picked=await DocumentPicker.getDocumentAsync({type:["application/json","text/json"],copyToCacheDirectory:true});if(picked.canceled||!picked.assets?.length)return;const json=await FileSystem.readAsStringAsync(picked.assets[0].uri,{encoding:FileSystem.EncodingType.UTF8});const parsed=JSON.parse(json);Alert.alert("تأكيد الاستعادة","سيتم استبدال بيانات هذا الجهاز بمحتويات النسخة المختارة. لا يمكن التراجع عن ذلك.",[{text:"إلغاء",style:"cancel"},{text:"استعادة",style:"destructive",onPress:()=>{try{restoreBackupData(parsed);refresh();Alert.alert("تمت الاستعادة","تم استرجاع بيانات النسخة الاحتياطية");}catch(e:any){Alert.alert("فشلت الاستعادة",e?.message||"الملف غير صالح");}}}]);}catch(e:any){Alert.alert("تعذر قراءة النسخة",e?.message||"حدث خطأ");}};
+ const cloudLogin=async()=>{setCloudBusy(true);try{
+  await cloudSignIn(cloudEmail,cloudPassword);const linked=await getLinkedStore();const snapshot=await fetchCloudSnapshot(linked.storeId);
+  setCloudStoreId(linked.storeId);setCloudRole(linked.role);setCloudHasData(cloudPayloadHasBusinessData(snapshot.payload));setCloudPassword("");
+  const conflict=await getConflict(linked.storeId);setCloudConflict(conflict);
+  setCloudStatus("تم الاتصال · "+(linked.role==="owner"?"مالك":"موظف")+" · المراجعة "+snapshot.revision);
+ }catch(e:any){Alert.alert("تعذر تسجيل الدخول السحابي",e?.message||"تحقق من البريد وكلمة المرور")}finally{setCloudBusy(false);}};
+ const cloudLogout=async()=>{try{await cloudSignOut();setCloudStoreId("");setCloudRole("");setCloudConflict(null);setCloudStatus("تم تسجيل الخروج من السحابة");}catch(e:any){Alert.alert("خطأ",e?.message||"تعذر تسجيل الخروج")}};
+ const cloudUploadBaseline=async()=>{if(!cloudStoreId)return;setCloudBusy(true);try{
+  const linked=await getLinkedStore();if(linked.role!=="owner")throw new Error("رفع لقطة المتجر متاح لحساب المالك فقط");
+  const remote=await fetchCloudSnapshot(cloudStoreId);
+  if(remote.revision>0||cloudPayloadHasBusinessData(remote.payload))throw new Error("توجد بيانات سابقة في السحابة. نزّلها إلى الهاتف أولاً حتى لا تستبدل بيانات Windows.");
+  const local=buildCloudPayload();const revision=await saveCloudSnapshot(cloudStoreId,local,remote.revision);
+  await saveBaseline(cloudStoreId,revision,local);setCloudHasData(cloudPayloadHasBusinessData(local));setCloudStatus("تم إنشاء خط الأساس بنجاح · المزامنة التلقائية كل 5 ثوانٍ");
+  Alert.alert("تم الربط","أصبح للهاتف خط أساس للمزامنة مع Windows");
+ }catch(e:any){Alert.alert("لم يتم رفع البيانات",e?.message||"حدث خطأ")}finally{setCloudBusy(false)}};
+ const cloudDownload=async()=>{if(!cloudStoreId)return;setCloudBusy(true);try{
+  const remote=await fetchCloudSnapshot(cloudStoreId);
+  if(!isCompleteCloudPayload(remote.payload))throw new Error("لا توجد نسخة سحابية كاملة قابلة للاستعادة");
+  if(!cloudPayloadHasBusinessData(remote.payload))throw new Error("النسخة السحابية فارغة. لم ألمس بيانات الهاتف.");
+  const backup=exportBackupData();await saveSafetyBackup(cloudStoreId,backup);setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+  applyCloudPayload(remote.payload);await saveBaseline(cloudStoreId,remote.revision,remote.payload);await clearConflict(cloudStoreId);
+  setCloudConflict(null);setCloudHasData(true);setCloudStatus("تم تنزيل بيانات السحابة وربط خط الأساس");refresh();
+  Alert.alert("تم التنزيل","تم استيراد البيانات من السحابة بعد حفظ نسخة أمان محلية.");
+ }catch(e:any){Alert.alert("تعذر تنزيل البيانات",e?.message||"حدث خطأ")}finally{setCloudBusy(false)}};
+ const resolveCloudConflict=async(choice:"local"|"cloud")=>{if(!cloudStoreId||!cloudConflict)return;setCloudBusy(true);try{
+  const latest=await fetchCloudSnapshot(cloudStoreId);
+  if(choice==="local"){
+   const linked=await getLinkedStore();if(linked.role!=="owner")throw new Error("اعتماد نسخة الهاتف متاح لحساب المالك فقط");
+   if(latest.revision!==cloudConflict.cloudRevision)throw new Error("تغيرت السحابة مرة أخرى. راجع التعارض الجديد قبل الاختيار.");
+   const local=buildCloudPayload();const revision=await saveCloudSnapshot(cloudStoreId,local,latest.revision);await saveBaseline(cloudStoreId,revision,local);
+  }else{
+   if(!isCompleteCloudPayload(latest.payload)||!cloudPayloadHasBusinessData(latest.payload))throw new Error("النسخة السحابية غير صالحة أو فارغة");
+   const backup=exportBackupData();await saveSafetyBackup(cloudStoreId,backup);setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+   applyCloudPayload(latest.payload);await saveBaseline(cloudStoreId,latest.revision,latest.payload);refresh();
+  }
+  await clearConflict(cloudStoreId);setCloudConflict(null);setCloudStatus(choice==="local"?"تم اعتماد نسخة الهاتف":"تم اعتماد نسخة السحابة");
+ }catch(e:any){Alert.alert("لم يُحسم التعارض",e?.message||"حدث خطأ")}finally{setCloudBusy(false)}};
+ const cloudSyncScreen=()=> <View>
+  <Panel title="الاتصال بحساب Supabase">
+   {cloudStoreId?<View><Text style={s.info}>الحساب: {cloudEmail} · الدور: {cloudRole==="owner"?"مالك":"موظف"}</Text><Text style={s.small}>معرّف المتجر: {cloudStoreId}</Text><Btn title="تسجيل الخروج السحابي" light onPress={cloudLogout}/></View>:
+   <View><Field label="البريد الإلكتروني" value={cloudEmail} onChangeText={setCloudEmail} placeholder="البريد المسجل في Supabase"/><Field label="كلمة المرور" value={cloudPassword} onChangeText={setCloudPassword} secureTextEntry/><Btn title="تسجيل الدخول والربط" disabled={!cloudEmail.trim()||!cloudPassword||cloudBusy} onPress={cloudLogin}/></View>}
+  </Panel>
+  {cloudStoreId?<Panel title="نقل البيانات بين الهاتف وWindows">
+   <Text style={s.info}>تستخدم هذه النسخة نفس Supabase وقاعدة المراجعات الخاصة بـ V8.6. لا تُرفع أرقام PIN للموظفين. بعد إنشاء خط الأساس تفحص المزامنة التغييرات كل 5 ثوانٍ أثناء فتح التطبيق.</Text>
+   <Text style={s.small}>الحالة: {cloudStatus}</Text>
+   <Btn title="تنزيل بيانات Windows إلى الهاتف (مع نسخة أمان)" disabled={cloudBusy} onPress={()=>Alert.alert("تأكيد التنزيل","سيتم استبدال بيانات الهاتف بالنسخة السحابية بعد حفظ نسخة أمان محلية.",[{text:"إلغاء",style:"cancel"},{text:"تنزيل",onPress:cloudDownload}])}/>
+   {!cloudHasData?<Btn title="رفع بيانات الهاتف لإنشاء خط الأساس" disabled={cloudBusy||cloudRole!=="owner"} light onPress={cloudUploadBaseline}/>:<Text style={s.small}>توجد بيانات في السحابة؛ التنزيل أولاً يحمي بيانات Windows من الاستبدال.</Text>}
+  </Panel>:null}
+  {cloudConflict?<Panel title="تعارض بيانات يحتاج إلى حسم"><Text style={s.info}>{cloudConflict.reason||"تغيرت البيانات في الجهازين منذ آخر مزامنة. لا يتم دمج المبيعات والمخزون تلقائياً."}</Text><Btn title="اعتماد نسخة السحابة على الهاتف" disabled={cloudBusy} onPress={()=>resolveCloudConflict("cloud")}/><Btn title="اعتماد نسخة الهاتف ورفعها" light disabled={cloudBusy||cloudRole!=="owner"} onPress={()=>resolveCloudConflict("local")}/></Panel>:null}
+ </View>;
  const printInvoice=async(sale:any)=>{try{const items=getSaleDetails(sale.id);const rows=items.map((item:any)=>"<tr><td>"+escapeHtml(item.name)+"</td><td>"+item.quantity+"</td><td>"+money(item.unit_price)+"</td><td>"+money(item.line_total)+"</td></tr>").join("");const html="<html><head><meta charset='utf-8'><style>body{font-family:Arial;padding:24px;direction:rtl;color:#111}h1{text-align:center}table{width:100%;border-collapse:collapse;margin-top:20px}td,th{border:1px solid #aaa;padding:9px;text-align:center}.total{font-size:20px;font-weight:bold;margin-top:20px;text-align:left}</style></head><body><h1>"+escapeHtml(store)+"</h1><h3>فاتورة بيع</h3><p>رقم الفاتورة: "+escapeHtml(sale.invoice_number||String(sale.id))+"</p><p>التاريخ: "+escapeHtml(sale.created_at)+"</p><table><tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr>"+rows+"</table><p class='total'>الإجمالي: "+money(sale.total)+"</p><p>شكراً لزيارتكم</p></body></html>";await Print.printAsync({html});}catch(e:any){Alert.alert("تعذرت طباعة الفاتورة",e?.message||"حدث خطأ");}};
  const doLogin=()=>{const user=loginByPin(pin.trim());if(!user){Alert.alert("تعذر الدخول","رمز PIN غير صحيح أو الحساب موقوف");setPin("");return;}setEmployee(user);setPin("");setScreen("home");refresh();};
  const doLogout=()=>{Alert.alert("تسجيل الخروج","هل تريد الخروج من حسابك؟",[{text:"إلغاء",style:"cancel"},{text:"خروج",onPress:()=>{logoutEmployee();setEmployee(null);setPin("");setScreen("home");}}]);};
@@ -108,7 +237,7 @@ export default function App(){
  </View>;
  const inventoryScreen=()=> <View><Panel title="جرد المخزون"><Text style={s.info}>أدخل الكمية الفعلية لكل منتج. عند الاعتماد تُسجل الفروقات ويُحدّث المخزون.</Text>{products.map(p=><View key={p.id} style={s.row}><View style={{flex:1}}><Text style={s.rowMain}>{p.name}</Text><Text style={s.small}>المسجل: {p.quantity} {unit(p.unit)}</Text></View><View style={{width:95}}><TextInput style={s.input} keyboardType="decimal-pad" textAlign="center" value={inventoryCounts[p.id]??String(p.quantity)} onChangeText={v=>setInventoryCounts({...inventoryCounts,[p.id]:v})}/></View></View>)}{!products.length&&<Empty label="أضف منتجات قبل الجرد"/>}<Field label="ملاحظات الجرد" value={countNotes} onChangeText={setCountNotes}/><Btn title="اعتماد الجرد وتحديث المخزون" disabled={!products.length} onPress={submitInventory}/></Panel><Panel title="عمليات الجرد السابقة">{getInventoryCounts(30).map((x:any)=><View key={x.id} style={s.row}><View style={{flex:1}}><Text style={s.rowMain}>{x.employee_name}</Text><Text style={s.small}>{x.created_at} · {x.notes}</Text></View></View> )}</Panel></View>;
  const auditScreen=()=> <Panel title="سجل العمليات">{auditRows.map(item=><View key={item.id} style={s.row}><View style={{flex:1}}><Text style={s.rowMain}>{item.action}</Text><Text style={s.small}>{item.employee_name} · {item.created_at}</Text><Text style={s.small}>{item.details}</Text></View></View>)}{!auditRows.length&&<Empty label="لا توجد عمليات مسجلة"/>}</Panel>;
- const settingsScreen=()=> <View><Panel title="الحساب الحالي"><Text style={s.rowMain}>{employee?.name} · {employee?.role==="owner"?"مالك":"موظف"}</Text><Btn title="تسجيل الخروج" light onPress={doLogout}/></Panel><Panel title="تغيير رمز PIN"><Field label="الرمز الحالي" value={oldPin} keyboardType="number-pad" onChangeText={setOldPin}/><Field label="الرمز الجديد (4 إلى 8 أرقام)" value={newPin} keyboardType="number-pad" onChangeText={setNewPin}/><Btn title="حفظ PIN الجديد" onPress={submitPinChange}/></Panel>{employee?.role==="owner"?<Panel title="المتجر"><Field label="اسم المتجر" value={store} onChangeText={setStore}/><Btn title="حفظ" onPress={()=>{setSetting("store_name",store.trim()||"مخزني");Alert.alert("تم","تم حفظ اسم المتجر");}}/></Panel>:null}{employee?.role==="owner"?<Panel title="النسخ الاحتياطي والاستعادة"><Text style={s.info}>أنشئ ملف نسخة احتياطية يحتوي المنتجات والباركودات والفواتير والمشتريات والمصاريف والمرتجعات والإعدادات. من نافذة المشاركة اختر Google Drive لحفظه في حسابك.</Text><Btn title="إنشاء نسخة احتياطية ومشاركتها" onPress={backupExport}/><Btn title="استعادة نسخة احتياطية" light onPress={backupRestore}/><Text style={s.small}>الاستعادة تستبدل محتوى التطبيق الحالي بمحتوى النسخة المختارة.</Text></Panel>:null}<Panel title="المزامنة"><Text style={s.info}>هذه النسخة تعمل حالياً محلياً دون إنترنت. مزامنة Supabase الفورية مع نسخة Windows لم تُفعّل بعد، وستحتاج اختباراً مستقلاً قبل الاعتماد عليها.</Text></Panel></View>;
+ const settingsScreen=()=> <View><Panel title="الحساب الحالي"><Text style={s.rowMain}>{employee?.name} · {employee?.role==="owner"?"مالك":"موظف"}</Text><Btn title="تسجيل الخروج" light onPress={doLogout}/></Panel><Panel title="تغيير رمز PIN"><Field label="الرمز الحالي" value={oldPin} keyboardType="number-pad" onChangeText={setOldPin}/><Field label="الرمز الجديد (4 إلى 8 أرقام)" value={newPin} keyboardType="number-pad" onChangeText={setNewPin}/><Btn title="حفظ PIN الجديد" onPress={submitPinChange}/></Panel>{employee?.role==="owner"?<Panel title="المتجر"><Field label="اسم المتجر" value={store} onChangeText={setStore}/><Btn title="حفظ" onPress={()=>{setSetting("store_name",store.trim()||"مخزني");Alert.alert("تم","تم حفظ اسم المتجر");}}/></Panel>:null}{employee?.role==="owner"?<Panel title="النسخ الاحتياطي والاستعادة"><Text style={s.info}>أنشئ ملف نسخة احتياطية يحتوي المنتجات والباركودات والفواتير والمشتريات والمصاريف والمرتجعات والإعدادات. من نافذة المشاركة اختر Google Drive لحفظه في حسابك.</Text><Btn title="إنشاء نسخة احتياطية ومشاركتها" onPress={backupExport}/><Btn title="استعادة نسخة احتياطية" light onPress={backupRestore}/><Text style={s.small}>الاستعادة تستبدل محتوى التطبيق الحالي بمحتوى النسخة المختارة.</Text></Panel>:null}{employee?.role==="owner"?cloudSyncScreen():<Panel title="المزامنة"><Text style={s.info}>ربط السحابة وإدارة خط الأساس متاحان لحساب المالك.</Text></Panel>}</View>;
 
  if(ready&&!employee) return <View style={s.app}><StatusBar style="dark"/><View style={{flex:1,justifyContent:"center",padding:24}}><Text style={[s.brand,{textAlign:"center",fontSize:30,marginBottom:8}]}>مخزني</Text><Text style={[s.info,{textAlign:"center",marginBottom:28}]}>إدارة المتجر والمبيعات والمخزون</Text><Panel title="تسجيل الدخول"><Field label="رمز PIN" value={pin} keyboardType="number-pad" onChangeText={(v:string)=>setPin(v.replace(/\\D/g,"").slice(0,8))} placeholder="أدخل رمز الدخول"/><Btn title="دخول" disabled={pin.length<4} onPress={doLogin}/><Text style={s.small}>رمز المالك الأولي: 1234 · غيّره من الإعدادات بعد الدخول.</Text></Panel></View></View>;
  return <View style={s.app}><StatusBar style="dark"/><View style={s.header}><View style={{flex:1}}><Text style={s.brand}>{store}</Text><Text style={s.small}>{title}</Text></View><Pressable onPress={refresh} style={s.refresh}><Text style={s.rowMain}>تحديث</Text></Pressable></View><ScrollView style={s.body} contentContainerStyle={{paddingBottom:24}} keyboardShouldPersistTaps="handled">{!ready?<Empty label="يتم تجهيز قاعدة البيانات..."/>:screen==="home"?home():screen==="sell"?sell():screen==="products"?productScreen():screen==="purchases"?purchaseScreen():screen==="expenses"?expenseScreen():screen==="returns"?returnScreen():screen==="reports"?reportScreen():screen==="inventory"?inventoryScreen():screen==="employees"?employeesScreen():screen==="audit"?auditScreen():settingsScreen()}</ScrollView><View style={s.nav}>{nav.map(n=><Pressable key={n.key} onPress={()=>{if(employee?.role!=="owner"&&["employees","audit","purchases","expenses"].includes(n.key)){Alert.alert("صلاحية غير متاحة","هذه الوظيفة متاحة للمالك فقط");return;}setScreen(n.key);setSearch("");}} style={[s.navTab,screen===n.key&&s.navSelected]}><Text style={[s.navText,screen===n.key&&{color:"#fff"}]}>{n.label}</Text></Pressable>)}</View>
