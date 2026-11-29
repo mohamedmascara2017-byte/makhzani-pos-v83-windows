@@ -14,6 +14,10 @@ export type ProductInput = {
   barcodes: string[];
   offer_quantity: number;
   offer_price: number;
+  variant_name?: string;
+  shared_barcode?: string;
+  supplier?: string;
+  image_uri?: string;
 };
 
 export type CartLineInput = { product_id: number; quantity: number };
@@ -192,14 +196,14 @@ export function saveProduct(input: ProductInput) {
   db.withTransactionSync(() => {
     if (productId) {
       db.runSync(
-        "UPDATE products SET name=?,price=?,cost=?,quantity=?,unit=?,category=?,min_quantity=?,offer_quantity=?,offer_price=?,barcode=? WHERE id=?",
-        [name, input.price, input.cost, input.quantity, input.unit, input.category, input.min_quantity, input.offer_quantity, input.offer_price, codes[0] || null, productId]
+        "UPDATE products SET name=?,price=?,cost=?,quantity=?,unit=?,category=?,min_quantity=?,offer_quantity=?,offer_price=?,barcode=?,variant_name=?,shared_barcode=?,supplier=?,image_uri=? WHERE id=?",
+        [name, input.price, input.cost, input.quantity, input.unit, input.category, input.min_quantity, input.offer_quantity, input.offer_price, codes[0] || null, input.variant_name || "", input.shared_barcode || "", input.supplier || "", input.image_uri || "", productId]
       );
       db.runSync("DELETE FROM barcodes WHERE product_id=?", [productId]);
     } else {
       const result = db.runSync(
-        "INSERT INTO products(name,price,cost,quantity,unit,category,min_quantity,offer_quantity,offer_price,barcode) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        [name, input.price, input.cost, input.quantity, input.unit, input.category, input.min_quantity, input.offer_quantity, input.offer_price, codes[0] || null]
+        "INSERT INTO products(name,price,cost,quantity,unit,category,min_quantity,offer_quantity,offer_price,barcode,variant_name,shared_barcode,supplier,image_uri) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [name, input.price, input.cost, input.quantity, input.unit, input.category, input.min_quantity, input.offer_quantity, input.offer_price, codes[0] || null, input.variant_name || "", input.shared_barcode || "", input.supplier || "", input.image_uri || ""]
       );
       productId = Number(result.lastInsertRowId);
     }
@@ -414,6 +418,39 @@ export function getReportSummary(period: "today" | "month" | "all" = "today") {
     netProfit: profit - expenseTotal,
     salesCount: Number(sales?.count || 0),
   };
+}
+
+export function getTopProfitableProducts(period: "today" | "month" | "all" = "today", limit = 10) {
+  const condition = period === "today"
+    ? "date(s.created_at,'localtime')=date('now','localtime')"
+    : period === "month"
+      ? "datetime(s.created_at,'localtime') >= datetime('now','localtime','start of month')"
+      : "1=1";
+  return db.getAllSync<any>(
+    "SELECT p.id,p.name," +
+      "COALESCE(SUM(si.quantity-si.returned_quantity),0) AS sold_quantity," +
+      "COALESCE(SUM(si.line_total-COALESCE((SELECT SUM(ri.quantity*ri.unit_price) FROM return_items ri WHERE ri.sale_item_id=si.id),0)),0) AS net_sales," +
+      "COALESCE(SUM(si.cost_price*(si.quantity-si.returned_quantity)),0) AS net_cost," +
+      "COALESCE(SUM((si.line_total-COALESCE((SELECT SUM(ri.quantity*ri.unit_price) FROM return_items ri WHERE ri.sale_item_id=si.id),0))-(si.cost_price*(si.quantity-si.returned_quantity))),0) AS profit " +
+      "FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN products p ON p.id=si.product_id " +
+      "WHERE " + condition + " GROUP BY p.id,p.name ORDER BY profit DESC LIMIT ?",
+    [limit]
+  );
+}
+
+export function getTopSellingProducts(period: "today" | "month" | "all" = "today", limit = 10) {
+  const condition = period === "today"
+    ? "date(s.created_at,'localtime')=date('now','localtime')"
+    : period === "month"
+      ? "datetime(s.created_at,'localtime') >= datetime('now','localtime','start of month')"
+      : "1=1";
+  return db.getAllSync<any>(
+    "SELECT p.id,p.name,COALESCE(SUM(si.quantity-si.returned_quantity),0) AS sold_quantity," +
+      "COALESCE(SUM(si.line_total),0) AS sales_total " +
+      "FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN products p ON p.id=si.product_id " +
+      "WHERE " + condition + " GROUP BY p.id,p.name ORDER BY sold_quantity DESC LIMIT ?",
+    [limit]
+  );
 }
 
 export function getSetting(key: string, fallback = "") {
