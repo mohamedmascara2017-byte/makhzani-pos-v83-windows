@@ -65,6 +65,7 @@ export default function App(){
  const [modal,setModal]=useState<"product"|"purchase"|"expense"|"return"|"excel"|null>(null),[edit,setEdit]=useState<any>(null);
  const [pf,setPf]=useState<any>({name:"",variant:"",supplier:"",sharedBarcode:"",imageUri:"",price:"",cost:"",quantity:"",unit:"piece",category:"",min:"0",codes:"",offerQty:"0",offerPrice:"0"});
  const [buy,setBuy]=useState<any>({pid:0,qty:"",cost:"",supplier:""}),[exp,setExp]=useState<any>({amount:"",note:"",category:"عام"});
+ const [excelRows,setExcelRows]=useState<any[]>([]),[excelFileName,setExcelFileName]=useState(""),[excelBusy,setExcelBusy]=useState(false);
  const [returnSale,setReturnSale]=useState<any>(null),[returnValues,setReturnValues]=useState<Record<number,string>>({}),[returnNote,setReturnNote]=useState("");
  const [cameraPermission,requestCameraPermission]=useCameraPermissions();
  const [cameraOpen,setCameraOpen]=useState(false),[cameraTarget,setCameraTarget]=useState<"sell"|"product"|"shared">("sell"),[cameraMounted,setCameraMounted]=useState(false),[cameraReady,setCameraReady]=useState(false);
