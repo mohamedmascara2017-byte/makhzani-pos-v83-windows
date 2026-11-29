@@ -25,6 +25,11 @@ jobs:
       - name: Expo prebuild
         working-directory: makhzani-android-new
         run: npx expo prebuild --platform android
+      - name: Diagnose Expo module resolution
+        working-directory: makhzani-android-new
+        run: |
+          npx expo-modules-autolinking resolve --platform android > autolinking-android.json
+          node -e "const d=require('./autolinking-android.json'); console.log(JSON.stringify(d.modules.map((m,i)=>({index:i,name:m.packageName,version:m.packageVersion,projects:m.projects})),null,2))"
       - name: Build APK
         working-directory: makhzani-android-new/android
         run: |
