@@ -316,7 +316,7 @@ export function getDashboard() {
     "SELECT " +
       "(SELECT COUNT(*) FROM products WHERE is_active=1) AS product_count, " +
       "(SELECT COUNT(*) FROM products WHERE is_active=1 AND quantity<=min_quantity) AS low_stock, " +
-      "COALESCE((SELECT SUM(total) FROM sales WHERE date(created_at)=date('now','localtime')),0) AS gross_today, " +
+      "COALESCE((SELECT SUM(total) FROM sales WHERE date(created_at,'localtime')=date('now','localtime')),0) AS gross_today, " +
       "COALESCE((SELECT SUM(total) FROM returns WHERE date(created_at)=date('now','localtime')),0) AS returns_today, " +
       "COALESCE((SELECT SUM(profit) FROM sales WHERE date(created_at)=date('now','localtime')),0) - " +
       "COALESCE((SELECT SUM((ri.unit_price-ri.cost_price)*ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE date(r.created_at)=date('now','localtime')),0) AS profit_today"
@@ -327,7 +327,7 @@ export function getReportSummary(period: "today" | "month" | "all" = "today") {
   const condition = period === "today"
     ? "date(created_at)=date('now','localtime')"
     : period === "month"
-      ? "created_at >= datetime('now','localtime','start of month')"
+      ? "datetime(created_at,'localtime') >= datetime('now','localtime','start of month')"
       : "1=1";
   const sales = db.getFirstSync<any>(
     "SELECT COALESCE(SUM(total),0) AS gross, COALESCE(SUM(profit),0) AS profit, COUNT(*) AS count FROM sales WHERE " + condition
@@ -337,7 +337,7 @@ export function getReportSummary(period: "today" | "month" | "all" = "today") {
   );
   const returnProfit = db.getFirstSync<any>(
     "SELECT COALESCE(SUM((ri.unit_price-ri.cost_price)*ri.quantity),0) AS amount FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE " +
-      condition.replace(/created_at/g, "r.created_at")
+      (period === "today" ? "date(r.created_at,'localtime')=date('now','localtime')" : period === "month" ? "datetime(r.created_at,'localtime') >= datetime('now','localtime','start of month')" : "1=1")
   );
   const expenses = db.getFirstSync<any>("SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE " + condition);
   const gross = Number(sales?.gross || 0);
@@ -362,4 +362,43 @@ export function getSetting(key: string, fallback = "") {
 
 export function setSetting(key: string, value: string) {
   db.runSync("INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)", [key, value]);
+}
+
+
+const BACKUP_TABLES = ["products","barcodes","sales","sale_items","returns","return_items","expenses","purchases","purchase_items","app_settings"] as const;
+
+export function exportBackupData() {
+  const data: Record<string, any[]> = {};
+  for (const table of BACKUP_TABLES) {
+    data[table] = db.getAllSync<any>("SELECT * FROM " + table);
+  }
+  return { app: "makhzani-pos", version: 1, createdAt: new Date().toISOString(), data };
+}
+
+export function restoreBackupData(backup: any) {
+  if (!backup || backup.app !== "makhzani-pos" || backup.version !== 1 || !backup.data) {
+    throw new Error("ملف النسخة الاحتياطية غير صالح أو لا يخص مخزني");
+  }
+  for (const table of BACKUP_TABLES) {
+    if (!Array.isArray(backup.data[table])) throw new Error("النسخة الاحتياطية ناقصة: " + table);
+  }
+  db.withTransactionSync(() => {
+    db.execSync("PRAGMA defer_foreign_keys = ON;");
+    for (const table of [...BACKUP_TABLES].reverse()) {
+      db.runSync("DELETE FROM " + table);
+    }
+    for (const table of BACKUP_TABLES) {
+      const allowed = db.getAllSync<{ name: string }>("PRAGMA table_info(" + table + ")").map((column) => column.name);
+      for (const row of backup.data[table]) {
+        const columns = Object.keys(row).filter((key) => allowed.includes(key));
+        if (!columns.length) continue;
+        const placeholders = columns.map(() => "?").join(",");
+        const names = columns.join(",");
+        db.runSync(
+          "INSERT INTO " + table + " (" + names + ") VALUES (" + placeholders + ")",
+          columns.map((key) => row[key] === undefined ? null : row[key])
+        );
+      }
+    }
+  });
 }
