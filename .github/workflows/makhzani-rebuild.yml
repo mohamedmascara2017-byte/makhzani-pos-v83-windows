@@ -16,10 +16,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: expo/expo-github-action@v8
-        with:
-          eas-version: latest
-          expo-version: latest
       - name: Install dependencies
         working-directory: makhzani-android-new
         run: npm install
