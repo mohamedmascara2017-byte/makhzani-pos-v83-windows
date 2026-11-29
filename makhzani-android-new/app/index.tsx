@@ -1,1 +1,0 @@
-import { Redirect } from "expo-router";\nexport default function Index(){return <Redirect href="/home"/>;}\n
