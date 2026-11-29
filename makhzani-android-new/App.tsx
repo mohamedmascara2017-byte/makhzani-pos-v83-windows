@@ -277,7 +277,7 @@ const sell=()=> <View>
    <View style={s.totalRow}><Text style={s.totalLabel}>المجموع</Text><Text style={s.total}>{money(total)}</Text></View>
    <Btn title="إتمام البيع" disabled={!active?.items?.length} onPress={finishSale}/>
    <Pressable onPress={()=>setSellExtras(v=>!v)} style={{padding:10,alignItems:"center"}}><Text style={{fontSize:13,fontWeight:"700",color:"#333"}}>{sellExtras?"إخفاء خيارات البيع ▲":"الخصم · الدفع · البيع بالوزن ▼"}</Text></Pressable>
-   {sellExtras?<View><Field label="خصم الفاتورة (سنتيم)" value={String(active?.discount||"")} keyboardType="decimal-pad" onChangeText={(v:string)=>{if(active)mutateCart({...active,discount:Math.max(0,val(v));}}}/>
+   {sellExtras?<View><Field label="خصم الفاتورة (سنتيم)" value={String(active?.discount||"")} keyboardType="decimal-pad" onChangeText={(v:string)=>{if(active)mutateCart({...active,discount:Math.max(0,val(v))});}}/>
     <Text style={s.label}>طريقة الدفع</Text><View style={s.wrap}><Choice label="نقداً" active={payment==="cash"} onPress={()=>setPayment("cash")}/><Choice label="بريدي موب" active={payment==="baridimob"} onPress={()=>setPayment("baridimob")}/><Choice label="أخرى" active={payment==="other"} onPress={()=>setPayment("other")}/></View>
     <Panel title="بيع بالوزن أو بمبلغ"><View style={s.wrap}>{products.filter(p=>p.unit==="kg"||p.unit==="liter").map(p=><Choice key={p.id} label={p.name} active={amountProduct===p.id} onPress={()=>setAmountProduct(p.id)}/>)}</View><Field label="مبلغ البيع بالسنتيم" value={amountToSell} keyboardType="decimal-pad" onChangeText={setAmountToSell}/><Btn title="أضف حسب المبلغ" onPress={addByAmount}/></Panel>
    </View>:null}
