@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Alert, AppState, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { signIn as cloudSignIn, signOut as cloudSignOut, currentCloudEmail, getLinkedStore, fetchCloudSnapshot, saveCloudSnapshot } from "./src/supabaseSync";
-import { getBaseline, saveBaseline, getConflict, saveConflict, clearConflict, saveSafetyBackup, samePayload } from "./src/autoSync";
+import { getBaseline, saveBaseline, getConflict, saveConflict, clearConflict, saveSafetyBackup, getSafetyBackup, samePayload } from "./src/autoSync";
 import { buildCloudPayload, applyCloudPayload, isCompleteCloudPayload, cloudPayloadHasBusinessData } from "./src/cloudData";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as FileSystem from "expo-file-system/legacy";
@@ -110,7 +110,7 @@ export default function App(){
         await saveConflict(linked.storeId,conflict);if(mounted){setCloudConflict(conflict);setCloudStatus("حماية البيانات: يوجد محتوى على الجهازين؛ يلزم حسم أول اتصال.");}return;
       }
       if(remoteHas&&!localHas){
-        const backup=exportBackupData();await saveSafetyBackup(linked.storeId,backup);setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+        const backup=exportBackupData();await saveSafetyBackup(linked.storeId,backup);
         applyCloudPayload(remoteFirst.payload);await saveBaseline(linked.storeId,remoteFirst.revision,remoteFirst.payload);
         if(mounted){refresh();setCloudHasData(true);setCloudStatus("تمت تهيئة المزامنة واستقبال بيانات السحابة بأمان.");}return;
       }
@@ -142,7 +142,6 @@ export default function App(){
     if(!localChanged&&isCompleteCloudPayload(remote.payload)&&cloudPayloadHasBusinessData(remote.payload)){
      const backup=exportBackupData();
      await saveSafetyBackup(linked.storeId,backup);
-     setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
      applyCloudPayload(remote.payload);
      await saveBaseline(linked.storeId,remote.revision,remote.payload);
      if(mounted){refresh();setCloudStatus("تم استقبال تحديثات Windows تلقائياً");setCloudHasData(true);}
@@ -193,7 +192,7 @@ export default function App(){
  const handleBarcode=(result:any)=>{if(!result?.data||!cameraReady)return;const code=String(result.data).trim();setCameraOpen(false);if(cameraTarget==="product"){setPf((old:any)=>({...old,codes:[old.codes,code].filter(Boolean).join(", ")}));return;}if(cameraTarget==="shared"){setPf((old:any)=>({...old,sharedBarcode:code}));return;}const matches=searchProducts(code).filter((p:any)=>(p.barcodes_text||"").split(", ").includes(code)||p.barcode===code||p.shared_barcode===code);const individual=matches.filter((p:any)=>p.barcode===code||(p.barcodes_text||"").split(", ").includes(code));if(individual.length===1){addToCart(individual[0]);Alert.alert("تمت الإضافة",individual[0].name);return;}if(matches.length){setScan(code);Alert.alert("باركود مشترك","اختر النوع الصحيح من قائمة النتائج");return;}setScan(code);Alert.alert("باركود غير مسجل","أضف هذا الباركود إلى المنتج أولاً: "+code);};
  const backupExport=async()=>{try{const json=JSON.stringify(exportBackupData(),null,2);const uri=(FileSystem.documentDirectory||"")+"makhzani_backup_"+new Date().toISOString().slice(0,10)+".json";await FileSystem.writeAsStringAsync(uri,json,{encoding:FileSystem.EncodingType.UTF8});if(await Sharing.isAvailableAsync()){await Sharing.shareAsync(uri,{mimeType:"application/json",dialogTitle:"حفظ نسخة مخزني"});}else{Alert.alert("تم إنشاء النسخة","ملف النسخة الاحتياطية: "+uri);}}catch(e:any){Alert.alert("تعذر إنشاء النسخة",e?.message||"حدث خطأ");}};
  const backupRestore=async()=>{try{const picked=await DocumentPicker.getDocumentAsync({type:["application/json","text/json"],copyToCacheDirectory:true});if(picked.canceled||!picked.assets?.length)return;const json=await FileSystem.readAsStringAsync(picked.assets[0].uri,{encoding:FileSystem.EncodingType.UTF8});const parsed=JSON.parse(json);Alert.alert("تأكيد الاستعادة","سيتم استبدال بيانات هذا الجهاز بمحتويات النسخة المختارة. لا يمكن التراجع عن ذلك.",[{text:"إلغاء",style:"cancel"},{text:"استعادة",style:"destructive",onPress:()=>{try{restoreBackupData(parsed);refresh();Alert.alert("تمت الاستعادة","تم استرجاع بيانات النسخة الاحتياطية");}catch(e:any){Alert.alert("فشلت الاستعادة",e?.message||"الملف غير صالح");}}}]);}catch(e:any){Alert.alert("تعذر قراءة النسخة",e?.message||"حدث خطأ");}};
- const restoreSafetyBackup=()=>{const raw=getSetting("pre_cloud_restore_backup","");if(!raw){Alert.alert("لا توجد نسخة أمان","لم يتم إنشاء نسخة أمان سحابية سابقة على هذا الجهاز.");return;}Alert.alert("استعادة نسخة الأمان المحلية","سيتم استرجاع البيانات التي كانت على الهاتف قبل آخر تنزيل سحابي.",[{text:"إلغاء",style:"cancel"},{text:"استعادة",style:"destructive",onPress:()=>{try{restoreBackupData(JSON.parse(raw));refresh();Alert.alert("تمت الاستعادة","تمت إعادة بيانات الهاتف من نسخة الأمان.");}catch(e:any){Alert.alert("تعذرت الاستعادة",e?.message||"النسخة غير صالحة");}}}]);};
+ const restoreSafetyBackup=async()=>{const backup=cloudStoreId?await getSafetyBackup(cloudStoreId):null;if(!backup){Alert.alert("لا توجد نسخة أمان","لم يتم العثور على نسخة الأمان المحلية.");return;}Alert.alert("استعادة نسخة الأمان المحلية","سيتم استرجاع البيانات التي كانت على الهاتف قبل آخر تنزيل سحابي.",[{text:"إلغاء",style:"cancel"},{text:"استعادة",style:"destructive",onPress:()=>{try{restoreBackupData(backup);refresh();Alert.alert("تمت الاستعادة","تمت إعادة بيانات الهاتف من نسخة الأمان.");}catch(e:any){Alert.alert("تعذرت الاستعادة",e?.message||"النسخة غير صالحة");}}}]);};
  const cloudLogin=async()=>{cloudBusyRef.current=true;setCloudBusy(true);try{
   await cloudSignIn(cloudEmail,cloudPassword);const linked=await getLinkedStore();const snapshot=await fetchCloudSnapshot(linked.storeId);
   setCloudStoreId(linked.storeId);setCloudRole(linked.role);setCloudHasData(cloudPayloadHasBusinessData(snapshot.payload));setCloudPassword("");
@@ -213,7 +212,7 @@ export default function App(){
   const remote=await fetchCloudSnapshot(cloudStoreId);
   if(!isCompleteCloudPayload(remote.payload))throw new Error("لا توجد نسخة سحابية كاملة قابلة للاستعادة");
   if(!cloudPayloadHasBusinessData(remote.payload))throw new Error("النسخة السحابية فارغة. لم ألمس بيانات الهاتف.");
-  const backup=exportBackupData();await saveSafetyBackup(cloudStoreId,backup);setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+  const backup=exportBackupData();await saveSafetyBackup(cloudStoreId,backup);
   applyCloudPayload(remote.payload);await saveBaseline(cloudStoreId,remote.revision,remote.payload);await clearConflict(cloudStoreId);
   setCloudConflict(null);setCloudHasData(true);setCloudStatus("تم تنزيل بيانات السحابة وربط خط الأساس");refresh();
   Alert.alert("تم التنزيل","تم استيراد البيانات من السحابة بعد حفظ نسخة أمان محلية.");
@@ -226,7 +225,7 @@ export default function App(){
    const local=buildCloudPayload();const revision=await saveCloudSnapshot(cloudStoreId,local,latest.revision);await saveBaseline(cloudStoreId,revision,local);
   }else{
    if(!isCompleteCloudPayload(latest.payload)||!cloudPayloadHasBusinessData(latest.payload))throw new Error("النسخة السحابية غير صالحة أو فارغة");
-   const backup=exportBackupData();await saveSafetyBackup(cloudStoreId,backup);setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+   const backup=exportBackupData();await saveSafetyBackup(cloudStoreId,backup);
    applyCloudPayload(latest.payload);await saveBaseline(cloudStoreId,latest.revision,latest.payload);refresh();
   }
   await clearConflict(cloudStoreId);setCloudConflict(null);setCloudStatus(choice==="local"?"تم اعتماد نسخة الهاتف":"تم اعتماد نسخة السحابة");
