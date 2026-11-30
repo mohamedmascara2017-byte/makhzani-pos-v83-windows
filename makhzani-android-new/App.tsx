@@ -97,8 +97,34 @@ export default function App(){
    try{
     if(!(await currentCloudEmail()))return;
     const linked=await getLinkedStore();
-    const baseline=await getBaseline(linked.storeId);if(!baseline)return;
+    const baseline=await getBaseline(linked.storeId);
     const pendingConflict=await getConflict(linked.storeId);
+    if(!baseline){
+      if(pendingConflict){if(mounted)setCloudConflict(pendingConflict);return;}
+      const localFirst=buildCloudPayload();
+      const remoteFirst=await fetchCloudSnapshot(linked.storeId);
+      const localHas=cloudPayloadHasBusinessData(localFirst);
+      const remoteHas=isCompleteCloudPayload(remoteFirst.payload)&&cloudPayloadHasBusinessData(remoteFirst.payload);
+      if(remoteHas&&localHas){
+        const conflict={cloudRevision:remoteFirst.revision,baseRevision:0,localPayload:localFirst,cloudPayload:remoteFirst.payload,reason:"لا يوجد خط أساس، والبيانات موجودة على الهاتف والسحابة. لم يتم استبدال أي بيانات."};
+        await saveConflict(linked.storeId,conflict);if(mounted){setCloudConflict(conflict);setCloudStatus("حماية البيانات: يوجد محتوى على الجهازين؛ يلزم حسم أول اتصال.");}return;
+      }
+      if(remoteHas&&!localHas){
+        const backup=exportBackupData();await saveSafetyBackup(linked.storeId,backup);setSetting("pre_cloud_restore_backup",JSON.stringify(backup));
+        applyCloudPayload(remoteFirst.payload);await saveBaseline(linked.storeId,remoteFirst.revision,remoteFirst.payload);
+        if(mounted){refresh();setCloudHasData(true);setCloudStatus("تمت تهيئة المزامنة واستقبال بيانات السحابة بأمان.");}return;
+      }
+      if(!remoteHas&&localHas&&linked.role==="owner"){
+        const revision=await saveCloudSnapshot(linked.storeId,localFirst,remoteFirst.revision);await saveBaseline(linked.storeId,revision,localFirst);
+        if(mounted){setCloudHasData(true);setCloudStatus("تم إنشاء خط الأساس تلقائياً وحفظ بيانات الهاتف.");}return;
+      }
+      if(!remoteHas&&localHas&&linked.role!=="owner"){
+        const conflict={cloudRevision:remoteFirst.revision,baseRevision:0,localPayload:localFirst,cloudPayload:remoteFirst.payload,reason:"بيانات الهاتف محفوظة، لكن إنشاء خط الأساس يتطلب حساب المالك."};
+        await saveConflict(linked.storeId,conflict);if(mounted){setCloudConflict(conflict);setCloudStatus("يلزم حساب المالك لإنشاء خط الأساس دون فقد البيانات.");}return;
+      }
+      await saveBaseline(linked.storeId,remoteFirst.revision,localFirst);if(mounted)setCloudStatus("تم تهيئة المزامنة تلقائياً.");return;
+    }
+
     if(pendingConflict){if(mounted)setCloudConflict(pendingConflict);return;}
     const local=buildCloudPayload();
     const remote=await fetchCloudSnapshot(linked.storeId);
@@ -137,7 +163,7 @@ export default function App(){
    }finally{busy=false;}
   };
   void syncOnce();
-  const timer=setInterval(()=>{void syncOnce();},5000);
+  const timer=setInterval(()=>{void syncOnce();},2500);
   const subscription=AppState.addEventListener("change",(state)=>{if(state==="active")void syncOnce();});
   return()=>{mounted=false;clearInterval(timer);subscription.remove();};
  },[ready,employee?.id]);
@@ -180,7 +206,7 @@ export default function App(){
   const remote=await fetchCloudSnapshot(cloudStoreId);
   if(remote.revision>0||cloudPayloadHasBusinessData(remote.payload))throw new Error("توجد بيانات سابقة في السحابة. نزّلها إلى الهاتف أولاً حتى لا تستبدل بيانات Windows.");
   const local=buildCloudPayload();const revision=await saveCloudSnapshot(cloudStoreId,local,remote.revision);
-  await saveBaseline(cloudStoreId,revision,local);setCloudHasData(cloudPayloadHasBusinessData(local));setCloudStatus("تم إنشاء خط الأساس بنجاح · المزامنة التلقائية كل 5 ثوانٍ");
+  await saveBaseline(cloudStoreId,revision,local);setCloudHasData(cloudPayloadHasBusinessData(local));setCloudStatus("تم إنشاء خط الأساس بنجاح · متابعة تلقائية للتغييرات كل 2.5 ثانية");
   Alert.alert("تم الربط","أصبح للهاتف خط أساس للمزامنة مع Windows");
  }catch(e:any){Alert.alert("لم يتم رفع البيانات",e?.message||"حدث خطأ")}finally{cloudBusyRef.current=false;setCloudBusy(false)}};
  const cloudDownload=async()=>{if(!cloudStoreId)return;cloudBusyRef.current=true;setCloudBusy(true);try{
@@ -211,7 +237,7 @@ export default function App(){
    <View><Field label="البريد الإلكتروني" value={cloudEmail} onChangeText={setCloudEmail} placeholder="البريد المسجل في Supabase"/><Field label="كلمة المرور" value={cloudPassword} onChangeText={setCloudPassword} secureTextEntry/><Btn title="تسجيل الدخول والربط" disabled={!cloudEmail.trim()||!cloudPassword||cloudBusy} onPress={cloudLogin}/></View>}
   </Panel>
   {cloudStoreId?<Panel title="نقل البيانات بين الهاتف وWindows">
-   <Text style={s.info}>تستخدم هذه النسخة نفس Supabase وقاعدة المراجعات الخاصة بـ V8.6. لا تُرفع أرقام PIN للموظفين. بعد إنشاء خط الأساس تفحص المزامنة التغييرات كل 5 ثوانٍ أثناء فتح التطبيق.</Text>
+   <Text style={s.info}>تستخدم هذه النسخة نفس Supabase وقاعدة المراجعات الخاصة بـ V8.6. لا تُرفع أرقام PIN للموظفين. بعد إنشاء خط الأساس تتابع التغييرات تلقائياً كل 2.5 ثانية أثناء فتح التطبيق، وتعيد المحاولة عند عودة الاتصال.</Text>
    <Text style={s.small}>الحالة: {cloudStatus}</Text>
    <Btn title="تنزيل بيانات Windows إلى الهاتف (مع نسخة أمان)" disabled={cloudBusy} onPress={()=>Alert.alert("تأكيد التنزيل","سيتم استبدال بيانات الهاتف بالنسخة السحابية بعد حفظ نسخة أمان محلية.",[{text:"إلغاء",style:"cancel"},{text:"تنزيل",onPress:cloudDownload}])}/>
    {!cloudHasData?<Btn title="رفع بيانات الهاتف لإنشاء خط الأساس" disabled={cloudBusy||cloudRole!=="owner"} light onPress={cloudUploadBaseline}/>:<Text style={s.small}>توجد بيانات في السحابة؛ التنزيل أولاً يحمي بيانات Windows من الاستبدال.</Text>}
