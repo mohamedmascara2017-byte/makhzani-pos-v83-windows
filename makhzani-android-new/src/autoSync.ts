@@ -34,3 +34,9 @@ export function samePayload(a: any, b: any) {
   };
   return JSON.stringify(clean(a)) === JSON.stringify(clean(b));
 }
+
+export async function getSafetyBackup(storeId: string): Promise<any|null> {
+  const raw=await AsyncStorage.getItem(SAFETY_PREFIX+storeId);
+  if(!raw)return null;
+  try{return JSON.parse(raw);}catch{return null;}
+}
