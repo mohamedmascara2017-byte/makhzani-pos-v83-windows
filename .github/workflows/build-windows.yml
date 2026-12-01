@@ -1,40 +1,46 @@
 
-name: Build Makhzani POS V8.6 Windows Updated
+name: Build Makhzani POS V8.6 Windows
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-windows:
+  build:
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract updated V8.6 source
+      - name: Find and extract project ZIP
         shell: pwsh
         run: |
-          $zip = "Makhzani_POS_V8_6_Shortcuts_Empty_Update.zip"
+          $zip = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter "*.zip" -File |
+            Where-Object { $_.Name -like "*V8*6*" -or $_.Name -like "*Shortcuts*" } |
+            Select-Object -First 1
 
-          if (!(Test-Path $zip)) {
-            throw "Updated source ZIP not found: $zip"
+          if (!$zip) {
+            throw "Project ZIP not found in repository root."
           }
 
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/makhzani-source" -Force
+          Write-Host "Using ZIP: $($zip.FullName)"
+          Expand-Archive -Path $zip.FullName -DestinationPath "$env:GITHUB_WORKSPACE\project" -Force
 
-          Copy-Item "$env:RUNNER_TEMP/makhzani-source/*" "." -Recurse -Force
+      - name: Locate project root
+        shell: pwsh
+        run: |
+          $root = Get-ChildItem "$env:GITHUB_WORKSPACE\project" -Recurse -Filter "pnpm-workspace.yaml" |
+            Select-Object -First 1
 
-          if (!(Test-Path "package.json")) {
-            throw "package.json missing after extraction"
+          if (!$root) {
+            throw "pnpm-workspace.yaml not found."
           }
 
-          if (!(Test-Path "pnpm-workspace.yaml")) {
-            throw "pnpm-workspace.yaml missing"
-          }
+          $projectRoot = $root.Directory.FullName
+          "PROJECT_ROOT=$projectRoot" | Out-File $env:GITHUB_ENV -Append
 
-          if (!(Test-Path "artifacts/makhzani-pos/package.json")) {
-            throw "POS application package.json missing"
+          if (!(Test-Path "$projectRoot\artifacts\makhzani-pos\package.json")) {
+            throw "Makhzani POS package.json not found."
           }
 
       - name: Setup Node.js
@@ -51,29 +57,20 @@ jobs:
 
       - name: Install dependencies
         shell: pwsh
-        run: pnpm install --no-frozen-lockfile
+        run: |
+          cd $env:PROJECT_ROOT
+          pnpm install --no-frozen-lockfile
 
       - name: Build Windows installer
         shell: pwsh
-        run: pnpm --filter @workspace/makhzani-pos run desktop:dist
-
-      - name: Verify installer
-        shell: pwsh
         run: |
-          $files = Get-ChildItem "artifacts/makhzani-pos/release" -Filter "*.exe" -ErrorAction SilentlyContinue
+          cd $env:PROJECT_ROOT
+          pnpm --filter @workspace/makhzani-pos run desktop:dist
 
-          if (!$files -or $files.Count -eq 0) {
-            throw "Windows installer was not generated"
-          }
-
-          $files | ForEach-Object {
-            Write-Host "Installer found: $($_.FullName)"
-          }
-
-      - name: Upload Windows installer
+      - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: Makhzani-POS-V8.6-Updated-Windows
-          path: artifacts/makhzani-pos/release/*.exe
+          name: Makhzani-V8.6-Windows-Installer
+          path: project/**/artifacts/makhzani-pos/release/*.exe
           if-no-files-found: error
           retention-days: 14
